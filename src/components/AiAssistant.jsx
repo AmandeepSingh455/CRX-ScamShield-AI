@@ -13,8 +13,14 @@ const QUICK_PROMPTS = [
 ];
 
 export default function AiAssistant() {
-  const { activeScan, updateScanChat, t } = useApp();
-  const [isOpen, setIsOpen] = useState(false);
+  const {
+    activeScan,
+    updateScanChat,
+    isAiChatOpen,
+    setIsAiChatOpen,
+    discussionTrigger,
+    t,
+  } = useApp();
   const [inputText, setInputText] = useState("");
   const [isTyping, setIsTyping] = useState(false);
 
@@ -25,7 +31,17 @@ export default function AiAssistant() {
     timestamp: new Date().toISOString(),
   });
 
-  const [messages, setMessages] = useState(() => [initialGreeting()]);
+  const buildScanIntroMessage = (scan) => ({
+    id: `scan-intro-${scan.id || Date.now()}`,
+    sender: "ai",
+    text: `I've analyzed your scanned document (**${scan.filename}** — **${scan.result?.riskScore ?? 0}% Threat Score**, **${scan.result?.verdict || 'Analysis Complete'}**).\n\nLet's discuss the findings, suspicious indicators, verification results, and potential risks. What would you like to know?`,
+    timestamp: new Date().toISOString(),
+  });
+
+  const [messages, setMessages] = useState(() =>
+    activeScan && activeScan.filename ? [buildScanIntroMessage(activeScan)] : [initialGreeting()]
+  );
+  const lastScanIdRef = useRef(activeScan?.id || null);
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
 
@@ -35,32 +51,42 @@ export default function AiAssistant() {
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages, isOpen, isTyping]);
+  }, [messages, isAiChatOpen, isTyping]);
 
   useEffect(() => {
-    if (isOpen && inputRef.current) {
-      setTimeout(() => inputRef.current?.focus(), 150);
+    if (isAiChatOpen && inputRef.current) {
+      setTimeout(() => {
+        inputRef.current?.focus();
+        scrollToBottom();
+      }, 150);
     }
-  }, [isOpen]);
+  }, [isAiChatOpen, discussionTrigger]);
 
-  // When activeScan changes, announce scan context to user in chat
+  // Synchronize & isolate conversation strictly to the currently active scan (never mix previous scan chats)
   useEffect(() => {
+    const currentId = activeScan?.id || null;
+    if (currentId === lastScanIdRef.current) return;
+    lastScanIdRef.current = currentId;
+
     if (activeScan && activeScan.filename) {
-      const scanContextMessage = {
-        id: `scan-${activeScan.id || Date.now()}`,
-        sender: "ai",
-        text: `🔍 **Document Loaded:** "${activeScan.filename}"\nThreat Index: **${activeScan.result?.riskScore ?? 0}%** (${activeScan.result?.verdict || 'Analysis Complete'}).\n\nAsk me *"Why was this document flagged?"* or paste specific clauses to inspect them with AI.`,
-        timestamp: new Date().toISOString(),
-      };
-      setMessages((prev) => {
-        if (prev.some((m) => m.text?.includes(activeScan.filename))) return prev;
-        return [...prev, scanContextMessage];
-      });
+      const intro = buildScanIntroMessage(activeScan);
+      const savedTurns = (activeScan.chatHistory || []).map((entry, idx) => ({
+        id: `hist-${activeScan.id}-${idx}`,
+        sender: entry.sender === "user" ? "user" : "ai",
+        text: entry.text,
+        timestamp: entry.timestamp || new Date().toISOString(),
+      }));
+      setMessages([intro, ...savedTurns]);
+      setInputText("");
+    } else {
+      setMessages([initialGreeting()]);
     }
   }, [activeScan]);
 
   const handleClearChat = () => {
-    setMessages([initialGreeting()]);
+    setMessages(
+      activeScan && activeScan.filename ? [buildScanIntroMessage(activeScan)] : [initialGreeting()]
+    );
   };
 
   const handleSendMessage = async (textToSend) => {
@@ -86,9 +112,9 @@ export default function AiAssistant() {
     setIsTyping(true);
 
     try {
-      // Build conversation history for API
+      // Build conversation history for API (excluding error notices)
       const history = nextMessages
-        .filter((m) => m.sender === "user" || m.sender === "ai")
+        .filter((m) => !m.isError && (m.sender === "user" || m.sender === "ai"))
         .map((m) => ({
           role: m.sender === "user" ? "user" : "assistant",
           content: m.text,
@@ -133,15 +159,15 @@ export default function AiAssistant() {
   };
 
   return (
-    <div className="fixed bottom-6 right-6 z-50">
+    <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50">
       <AnimatePresence>
-        {isOpen && (
+        {isAiChatOpen && (
           <motion.div
             initial={{ opacity: 0, y: 30, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 30, scale: 0.95 }}
             transition={{ duration: 0.22, ease: "easeOut" }}
-            className="w-[92vw] sm:w-[410px] h-[550px] max-h-[84vh] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden mb-4"
+            className="w-[calc(100vw-2rem)] sm:w-[410px] h-[500px] sm:h-[550px] max-h-[82dvh] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden mb-4"
           >
             {/* Header Layout */}
             <div className="px-4 py-3 bg-slate-900 dark:bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0">
@@ -175,7 +201,7 @@ export default function AiAssistant() {
                 {/* Close Button */}
                 <button
                   type="button"
-                  onClick={() => setIsOpen(false)}
+                  onClick={() => setIsAiChatOpen(false)}
                   title="Close chat"
                   aria-label="Close chat"
                   className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
@@ -280,7 +306,7 @@ export default function AiAssistant() {
       <motion.button
         whileHover={{ scale: 1.05 }}
         whileTap={{ scale: 0.95 }}
-        onClick={() => setIsOpen(!isOpen)}
+        onClick={() => setIsAiChatOpen(!isAiChatOpen)}
         className="w-13 h-13 rounded-full bg-slate-900 hover:bg-slate-800 dark:bg-emerald-500 dark:hover:bg-emerald-400 shadow-xl flex items-center justify-center text-white dark:text-slate-950 border border-slate-800 dark:border-emerald-400/20 cursor-pointer relative transition-all"
         aria-label="Toggle AI Cybersecurity Advisor"
         title="Open AI Cybersecurity Advisor"

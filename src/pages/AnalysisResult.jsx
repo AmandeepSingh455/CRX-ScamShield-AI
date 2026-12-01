@@ -33,6 +33,7 @@ export default function AnalysisResult() {
     setIsLeftDrawerOpen,
     setIsRightDrawerOpen,
     openHelpline,
+    openAiDiscussion,
     t,
   } = useApp();
   const navigate = useNavigate();
@@ -929,16 +930,7 @@ ${text.slice(0, 300)}...
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    const botBtn = document.querySelector(
-                      'button[aria-label="Toggle AI Advisor"]',
-                    );
-                    if (botBtn) {
-                      botBtn.dispatchEvent(
-                        new MouseEvent("click", { bubbles: true }),
-                      );
-                    }
-                  }}
+                  onClick={() => openAiDiscussion(currentScan)}
                   className="px-4 py-2 bg-btn-bg text-btn-text hover:opacity-90 font-bold text-xs rounded-xl shadow transition-all cursor-pointer flex items-center gap-1.5 btn-premium active:scale-95"
                 >
                   Discuss Offer With AI

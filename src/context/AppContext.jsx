@@ -201,6 +201,7 @@ export function AppProvider({ children }) {
     setActiveScan(null);
     setIsLeftDrawerOpen(false);
     setIsRightDrawerOpen(false);
+    setIsAiChatOpen(false);
   };
 
   const addScan = (filename, text, result, preview) => {
@@ -259,30 +260,31 @@ export function AppProvider({ children }) {
   };
 
   const updateScanChat = (scanId, sender, messageText) => {
-    const updated = history.map((scan) => {
-      if (scan.id === scanId) {
-        return {
-          ...scan,
-          chatHistory: [
-            ...scan.chatHistory,
-            { sender, text: messageText, timestamp: new Date().toISOString() },
-          ],
-        };
-      }
-      return scan;
+    setHistory((prevHistory) => {
+      const updated = prevHistory.map((scan) => {
+        if (scan.id === scanId) {
+          return {
+            ...scan,
+            chatHistory: [
+              ...(scan.chatHistory || []),
+              { sender, text: messageText, timestamp: new Date().toISOString() },
+            ],
+          };
+        }
+        return scan;
+      });
+      safeSaveHistory(updated);
+      return updated;
     });
 
-    setHistory(updated);
-    localStorage.setItem(getUserKey(), JSON.stringify(updated));
-
     if (activeScan && activeScan.id === scanId) {
-      setActiveScan((prev) => ({
-        ...prev,
+      setActiveScan({
+        ...activeScan,
         chatHistory: [
-          ...prev.chatHistory,
+          ...(activeScan.chatHistory || []),
           { sender, text: messageText, timestamp: new Date().toISOString() },
         ],
-      }));
+      });
     }
   };
 
@@ -290,7 +292,17 @@ export function AppProvider({ children }) {
   const [isLeftDrawerOpen, setIsLeftDrawerOpen] = useState(false);
   const [isRightDrawerOpen, setIsRightDrawerOpen] = useState(false);
   const [isHelplineModalOpen, setIsHelplineModalOpen] = useState(false);
+  const [isAiChatOpen, setIsAiChatOpen] = useState(false);
+  const [discussionTrigger, setDiscussionTrigger] = useState(0);
   const [toasts, setToasts] = useState([]);
+
+  const openAiDiscussion = (scan) => {
+    if (scan) {
+      setActiveScan(scan);
+    }
+    setIsAiChatOpen(true);
+    setDiscussionTrigger((prev) => prev + 1);
+  };
 
   const openHelpline = () => {
     const isMobile =
@@ -352,6 +364,10 @@ export function AppProvider({ children }) {
         isHelplineModalOpen,
         setIsHelplineModalOpen,
         openHelpline,
+        isAiChatOpen,
+        setIsAiChatOpen,
+        discussionTrigger,
+        openAiDiscussion,
         toasts,
         addToast,
       }}
