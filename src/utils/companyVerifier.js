@@ -464,9 +464,13 @@ export async function verifyCompanyAndDomainLive(text = "", syncVerification = n
     tasks.push(
       (async () => {
         const qData = await fetchWithTimeout(
-          `https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&limit=2&origin=*&search=${encodeURIComponent(entityName)}`
+          `https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&limit=6&origin=*&search=${encodeURIComponent(entityName)}`
         );
-        const top = qData?.search?.[0];
+        const candidates = qData?.search || [];
+        const companyHint = /(company|corporation|enterprise|multinational|technology|manufacturer|software|bank|conglomerate|business|brand|retail|electronics|semiconductor|consulting)/i;
+        const top =
+          candidates.find((c) => companyHint.test(c.description || "")) ||
+          candidates[0];
         if (top && top.label) {
           liveChecks.publicEntityMatch = {
             id: top.id,

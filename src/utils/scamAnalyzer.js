@@ -2,8 +2,12 @@
  * Advanced Multi-Stage Scam Detection & Corporate Forensics Engine
  * CRX ScamShield AI
  */
-import { verifyDocumentCompanyAndCIN } from "./companyVerifier.js";
+import {
+  verifyDocumentCompanyAndCIN,
+  verifyCompanyAndDomainLive,
+} from "./companyVerifier.js";
 import { analyzeWithAi } from "../services/aiScannerService.js";
+import { extractOcrEvidence } from "./ocrEvidence.js";
 
 export const FREE_MAIL_DOMAINS = [
   "@gmail.com",
@@ -445,6 +449,37 @@ export const SECONDARY_SCAM_PATTERNS = [
 ];
 
 /**
+ * 3. SOCIAL MEDIA POSTER, ENGAGEMENT-BAIT & UNVERIFIED THIRD-PARTY SIGNALS
+ * Designed for LinkedIn, X/Twitter, Instagram posters, and third-party hiring flyers.
+ */
+export const SOCIAL_POSTER_PATTERNS = [
+  {
+    id: "engagement_bait_funnel",
+    regex: /\b(?:comment\s+["']?#?[a-z0-9_-]{2,25}["']?\s*(?:for|to|and\s+we)|want\s+the\s+apply\s*link|share\s+the\s+application\s+link|dm\s+(?:me|us|for)\s+(?:the\s+)?(?:apply|application|job)\s*link|comment\s+interested\b)/i,
+    score: 18,
+    severity: "HIGH",
+    label: "Social Media Engagement-Bait / Link Funnel CTA",
+    description: "Post asks candidates to comment keywords or DM to receive an application link instead of providing an official careers URL. This tactic is commonly used to harvest leads or redirect applicants off-platform.",
+  },
+  {
+    id: "third_party_unverified_disclaimer",
+    regex: /\b(?:independent\s+career[- ]information\s+post|not\s+an\s+official\s+(?:hiring|announcement)|have\s+not\s+been\s+independently\s+verified|current\s+vacancies,?\s+salary,?\s+eligibility.*not\s+been)\b/i,
+    score: 12,
+    severity: "HIGH",
+    label: "Admitted Unverified Third-Party Recruitment Disclaimer",
+    description: "Fine-print text admits the vacancy, salary, and eligibility are unverified and not an official corporate hiring announcement, contradicting bold brand hiring banners.",
+  },
+  {
+    id: "vague_unverifiable_job_details",
+    regex: /\b(?:check\s+the\s+official\s+job\s+listing|requirements\s+vary\s+by\s+vacancy|check\s+official\s+job\s+listing)\b/i,
+    score: 6,
+    severity: "MEDIUM",
+    label: "Vague Job Location, Compensation & Requirements",
+    description: "Posting omits concrete office location, compensation, and job requisition ID while using generic mass-hiring language.",
+  },
+];
+
+/**
  * Primary multi-stage forensic analysis
  */
 export function analyzeScam(text = "", filename = "") {
@@ -462,12 +497,15 @@ export function analyzeScam(text = "", filename = "") {
       matchedPhrases: [],
       highlightedText: "No text content scanned.",
       companyVerification: null,
+      domainVerification: null,
+      ocrEvidence: null,
       extractedEntities: { emails: [], upiIds: [], urls: [], phones: [] },
       recommendedActions: ["Upload an employment offer letter, chat screenshot, or message text."],
     };
   }
 
-  // --- Stage 1: Entity Extraction ---
+  // --- Stage 1: Entity Extraction & Structured Poster/Document Evidence ---
+  const ocrEvidence = extractOcrEvidence(cleanText, filename);
   const extractedEmails = [...new Set(cleanText.match(EMAIL_REGEX) || [])];
   const extractedUpiIds = [...new Set(cleanText.match(UPI_REGEX) || [])];
   const extractedUrls = [...new Set(cleanText.match(URL_REGEX) || [])];
@@ -583,13 +621,35 @@ export function analyzeScam(text = "", filename = "") {
     extractedUpiIds.forEach((u) => addHighlight(u, "risk"));
   }
 
-  // --- Stage 5: MCA Corporate & CIN Registry Verification ---
-  const companyVerification = verifyDocumentCompanyAndCIN(cleanText);
+  // --- Stage 4B: Social Poster, Engagement-Bait & Unverified Third-Party Rules ---
+  SOCIAL_POSTER_PATTERNS.forEach((pattern) => {
+    const match = cleanText.match(pattern.regex) || normalizedText.match(pattern.regex);
+    if (match) {
+      const snippet = match[0].trim();
+      totalScore += pattern.score;
+      flags.push({
+        id: pattern.id,
+        type: "risk",
+        severity: pattern.severity,
+        label: pattern.label,
+        score: pattern.score,
+        description: pattern.description,
+        matchedPhrase: snippet,
+      });
+      matchedPhrases.push(snippet);
+      addHighlight(snippet, "risk");
+    }
+  });
+
+  // --- Stage 5: MCA Corporate, Brand & Domain Registry Verification ---
+  const companyVerification = verifyDocumentCompanyAndCIN(cleanText, ocrEvidence);
+  const domainVerification = companyVerification?.domainVerification || null;
   let isImpersonation = false;
   let hasVerifiedEnterpriseCredentials = false;
 
   if (companyVerification) {
-    const { detectedCINs, fakeCinMatch, matchedCompanies, cinMismatch, verifiedCompany } = companyVerification;
+    const { detectedCINs, fakeCinMatch, matchedCompanies, matchedGlobalBrand, cinMismatch, verifiedCompany } = companyVerification;
+    const primaryBrand = verifiedCompany || matchedCompanies[0] || matchedGlobalBrand;
 
     // 5A. Forged / Invalid CIN
     if (fakeCinMatch) {
@@ -622,37 +682,98 @@ export function analyzeScam(text = "", filename = "") {
       });
     }
 
-    // 5C. Corporate Impersonation (Major Company + Free Webmail OR Payment Demand OR Unofficial Contact)
-    if (matchedCompanies.length > 0) {
-      const targetComp = matchedCompanies[0];
+    // 5C. Lookalike / Spoofed Brand Domain (Critical Impersonation)
+    if (domainVerification?.lookalikeDomains?.length > 0) {
+      hasCriticalScam = true;
+      isImpersonation = true;
+      totalScore += 75;
+      const spoofList = domainVerification.lookalikeDomains.join(", ");
+      flags.push({
+        id: "lookalike_spoof_domain",
+        type: "risk",
+        severity: "CRITICAL",
+        label: `Lookalike Spoof Domain Impersonating ${primaryBrand?.name || "Brand"}: ${spoofList}`,
+        score: 75,
+        description: domainVerification.explanation,
+        matchedPhrase: spoofList,
+      });
+      domainVerification.lookalikeDomains.forEach((d) => addHighlight(d, "risk"));
+    }
+
+    // 5D. Unverified Shorteners / Google Forms / Messaging Redirects
+    if (domainVerification?.shortenerOrFormUrls?.length > 0) {
+      totalScore += 30;
+      const redirectUrl = domainVerification.shortenerOrFormUrls[0];
+      flags.push({
+        id: "unverified_redirect_url",
+        type: "risk",
+        severity: "HIGH",
+        label: "Off-Platform Form or URL Shortener Used for Job Application",
+        score: 30,
+        description: domainVerification.explanation,
+        matchedPhrase: redirectUrl,
+      });
+      addHighlight(redirectUrl, "risk");
+    }
+
+    // 5E. Corporate Impersonation (Major Company / Global Brand + Free Webmail OR Payment Demand OR Unofficial Channel)
+    if (primaryBrand) {
       const hasPaymentDemand = hasCriticalScam || flags.some((f) => f.id.includes("payment") || f.id.includes("fee") || f.id.includes("regex"));
       const hasUnofficialChannel = flags.some((f) => f.id === "unofficial_contact_channel");
 
-      if (hasFreeEmail || hasPaymentDemand) {
+      if ((hasFreeEmail || hasPaymentDemand) && !isImpersonation) {
         isImpersonation = true;
         totalScore += 45;
         flags.push({
           id: "corporate_impersonation",
           type: "risk",
           severity: "CRITICAL",
-          label: `Suspected Impersonation of ${targetComp.name}`,
+          label: `Suspected Impersonation of ${primaryBrand.name}`,
           score: 45,
-          description: `The document falsely references registered enterprise ${targetComp.name}, but routes communication through public webmail (${extractedEmails.join(", ") || "free inbox"}) or demands candidate payments. Legitimate enterprises never charge fees.`,
-          matchedPhrase: targetComp.name,
+          description: `The document falsely references registered enterprise ${primaryBrand.name}, but routes communication through public webmail (${extractedEmails.join(", ") || "free inbox"}) or demands candidate payments. Legitimate enterprises never charge fees.`,
+          matchedPhrase: primaryBrand.name,
         });
-        addHighlight(targetComp.name, "risk");
+        addHighlight(primaryBrand.name, "risk");
       } else if (hasUnofficialChannel) {
         totalScore += 30;
         flags.push({
           id: "corporate_impersonation_informal",
           type: "risk",
           severity: "HIGH",
-          label: `Unverified Informal Recruitment for ${targetComp.name}`,
+          label: `Unverified Informal Recruitment for ${primaryBrand.name}`,
           score: 30,
-          description: `Offer claims association with ${targetComp.name} but directs candidate communication to personal WhatsApp or Telegram channels.`,
-          matchedPhrase: targetComp.name,
+          description: `Offer claims association with ${primaryBrand.name} but directs candidate communication to personal WhatsApp or Telegram channels.`,
+          matchedPhrase: primaryBrand.name,
         });
       }
+    }
+
+    // 5F. Third-Party Brand Conflict & Homepage-Only Deception (Poster Case)
+    if (domainVerification?.thirdPartyMismatch) {
+      totalScore += 15;
+      flags.push({
+        id: "third_party_brand_conflict",
+        type: "risk",
+        severity: "HIGH",
+        label: `Unverified Third-Party Poster (${domainVerification.posterAffiliation}) Advertising ${primaryBrand?.name || "Brand"} Role`,
+        score: 15,
+        description: `Poster belongs to "${domainVerification.posterAffiliation}" rather than official ${primaryBrand?.name || "company"} HR, with no verified @${domainVerification.officialDomain || "company.com"} contact.`,
+        matchedPhrase: domainVerification.posterAffiliation,
+      });
+      addHighlight(domainVerification.posterAffiliation, "risk");
+    }
+
+    if (domainVerification?.hasHomepageOnlyLink && !domainVerification?.hasOfficialDomainEmail) {
+      totalScore += 8;
+      flags.push({
+        id: "homepage_only_unverified_listing",
+        type: "risk",
+        severity: "MEDIUM",
+        label: "Links Only to Generic Company Homepage (No Specific Job URL or HR Email)",
+        score: 8,
+        description: "Providing a generic root website link (e.g., https://www.company.com/) does not verify that the advertised job exists or that the poster is affiliated with the company.",
+        matchedPhrase: extractedUrls[0] || domainVerification.officialDomain,
+      });
     }
   }
 
@@ -670,12 +791,35 @@ export function analyzeScam(text = "", filename = "") {
     });
   }
 
-  // --- Stage 6: Mitigating Adjustments (ONLY ALLOWED IF ZERO CRITICAL SCAMS DETECTED) ---
-  if (!hasCriticalScam && !isImpersonation && !flags.some((f) => f.severity === "CRITICAL")) {
-    // Official Corporate Domain matching claimed company
-    if (companyVerification?.verifiedCompany && extractedEmails.length > 0) {
+  // --- Stage 5G: Multi-Indicator Correlation Engine ---
+  const hasBait = flags.some((f) => f.id === "engagement_bait_funnel");
+  const hasDisclaimer = flags.some((f) => f.id === "third_party_unverified_disclaimer");
+  const hasThirdParty = flags.some((f) => f.id === "third_party_brand_conflict");
+  const hasHomepageOnly = flags.some((f) => f.id === "homepage_only_unverified_listing");
+  const posterSignalCount = [hasBait, hasDisclaimer, hasThirdParty, hasHomepageOnly, !ocrEvidence.jobRequisitionPresent && ocrEvidence.documentType === "Social Media Recruitment Post / Poster"].filter(Boolean).length;
+
+  if (!hasCriticalScam && !isImpersonation && posterSignalCount >= 3) {
+    totalScore += 9;
+    flags.push({
+      id: "correlated_social_recruitment_bait",
+      type: "risk",
+      severity: "HIGH",
+      label: "Correlated Pattern: Unverified Third-Party Recruitment & Engagement Bait",
+      score: 9,
+      description: "Multiple combined warning signs detected: third-party organization posting on behalf of a major brand, comment-for-link engagement bait, unverified vacancy disclaimer, and no official HR email or job requisition ID.",
+      matchedPhrase: ocrEvidence.callToActions[0] || "Social Media Funnel",
+    });
+  }
+
+  // --- Stage 6: Mitigating Adjustments (ONLY ALLOWED IF ZERO CRITICAL SCAMS OR POSTER BAIT) ---
+  const hasPosterSuspicion = hasBait || hasThirdParty || hasDisclaimer;
+  if (!hasCriticalScam && !isImpersonation && !hasPosterSuspicion && !flags.some((f) => f.severity === "CRITICAL")) {
+    const activeBrand = companyVerification?.verifiedCompany || companyVerification?.matchedCompanies?.[0] || companyVerification?.matchedGlobalBrand;
+
+    // Official Corporate Domain email matching claimed company
+    if (activeBrand && extractedEmails.length > 0 && domainVerification?.hasOfficialDomainEmail) {
       const matchingEmail = extractedEmails.find((e) =>
-        e.toLowerCase().includes(companyVerification.verifiedCompany.domain.toLowerCase())
+        e.toLowerCase().includes(activeBrand.domain.toLowerCase())
       );
       if (matchingEmail) {
         totalScore -= 30;
@@ -685,11 +829,26 @@ export function analyzeScam(text = "", filename = "") {
           type: "mitigating",
           label: `Authentic Enterprise Mailbox: ${matchingEmail}`,
           score: -30,
-          description: `Sender mailbox matches the registered domain (${companyVerification.verifiedCompany.domain}) for ${companyVerification.verifiedCompany.name}.`,
+          description: `Sender mailbox matches the registered domain (${activeBrand.domain}) for ${activeBrand.name}.`,
           matchedPhrase: matchingEmail,
         });
         addHighlight(matchingEmail, "mitigating");
       }
+    }
+
+    // Verified official career portal URL + Job Requisition ID (e.g. genuine corporate hiring ad)
+    if (activeBrand && domainVerification?.hasCareerPortalLink && ocrEvidence.jobRequisitionPresent) {
+      totalScore -= 25;
+      hasVerifiedEnterpriseCredentials = true;
+      flags.push({
+        id: "verified_official_career_portal",
+        type: "mitigating",
+        label: `Official Career Portal & Job Requisition Verified (${activeBrand.domain})`,
+        score: -25,
+        description: `Advertisement links directly to an official ${activeBrand.name} careers endpoint and specifies a Job Requisition ID with zero bait or fee demands.`,
+        matchedPhrase: extractedUrls[0] || activeBrand.domain,
+      });
+      if (extractedUrls[0]) addHighlight(extractedUrls[0], "mitigating");
     }
 
     // Genuine MCA record with valid CIN and no red flags
@@ -711,15 +870,18 @@ export function analyzeScam(text = "", filename = "") {
   // --- Stage 7: Zero-Trust Verdict & Score Calculation ---
   let finalRiskScore = Math.max(0, Math.min(100, totalScore));
 
-  // If any critical scam was detected, enforce a floor of 85
+  // If any critical scam was detected, enforce a floor of 85;
+  // if NO critical scam/impersonation was triggered (pure suspicious poster/social bait), cap below Scam threshold at 68.
   if (hasCriticalScam || isImpersonation || flags.some((f) => f.severity === "CRITICAL")) {
     finalRiskScore = Math.max(85, finalRiskScore);
+  } else if (flags.some((f) => f.type === "risk")) {
+    finalRiskScore = Math.min(68, finalRiskScore);
   }
 
   let verdict = "Needs Verification";
   let status = "unverified";
 
-  if (finalRiskScore >= 70 || hasCriticalScam || isImpersonation) {
+  if (finalRiskScore >= 75 || hasCriticalScam || isImpersonation) {
     verdict = "Scam";
     status = "scam";
   } else if (finalRiskScore >= 35 || flags.some((f) => f.type === "risk")) {
@@ -743,9 +905,13 @@ export function analyzeScam(text = "", filename = "") {
       ? `High-risk fraud detected: ${criticalFlag.label}.`
       : "High-probability scam detected with unauthorized payment demands or extortion.";
   } else if (verdict === "Suspicious") {
-    primaryReason = "Suspicious anomalies identified (such as direct hiring without interview, informal messaging channels, or public webmail). Do not send money.";
+    const firstHigh = flags.find((f) => f.severity === "HIGH");
+    primaryReason = firstHigh
+      ? `Suspicious recruitment indicators detected: ${firstHigh.label}. Verify independently via the company's official careers portal before engaging.`
+      : "Suspicious anomalies identified (such as engagement-bait hiring funnels, third-party unverified posts, or informal messaging channels). Do not send money or share personal data.";
   } else if (verdict === "Genuine") {
-    primaryReason = `Authentic recruitment document verified against MCA corporate records for ${companyVerification?.verifiedCompany?.name || "registered entity"} with zero fee demands.`;
+    const activeBrand = companyVerification?.verifiedCompany || companyVerification?.primaryCompany;
+    primaryReason = `Authentic recruitment communication verified against corporate domain/registry records for ${activeBrand?.name || "registered entity"} with zero fee demands or bait tactics.`;
   }
 
   // Generate actionable recommended actions
@@ -756,7 +922,13 @@ export function analyzeScam(text = "", filename = "") {
     recommendedActions.push("Immediately report this incident to India's 1930 Cyber Helpline or cybercrime.gov.in.");
     recommendedActions.push("Block and report the sender on Telegram / WhatsApp.");
   } else if (verdict === "Suspicious") {
-    recommendedActions.push("Verify this recruitment independently via the company's official careers portal.");
+    const activeDomain = domainVerification?.officialDomain;
+    recommendedActions.push("Do NOT comment keywords, DM unknown third-party profiles, or click unverified links shared in comments.");
+    recommendedActions.push(
+      activeDomain
+        ? `Apply ONLY by visiting https://${activeDomain} (official careers page) directly in your browser.`
+        : "Verify this recruitment independently via the company's official careers portal."
+    );
     recommendedActions.push("Never agree to pay for laptops, gate passes, or security deposits.");
     recommendedActions.push("Insist on official corporate email communication from the company's registered domain.");
   } else if (verdict === "Needs Verification") {
@@ -764,7 +936,7 @@ export function analyzeScam(text = "", filename = "") {
     recommendedActions.push("Search for the company's Corporate Identification Number (CIN) on the MCA portal (mca.gov.in).");
     recommendedActions.push("Never transfer registration fees or security deposits under any circumstances.");
   } else {
-    recommendedActions.push("Document appears genuine based on verified MCA corporate records and absence of fee demands.");
+    recommendedActions.push("Document meets corporate domain/registry verification checks with zero fee or bait demands.");
     recommendedActions.push("Always cross-check final employment contracts via the official company career portal.");
   }
 
@@ -805,6 +977,8 @@ export function analyzeScam(text = "", filename = "") {
     matchedPhrases: [...new Set(matchedPhrases)],
     highlightedText: highlightedText || "No text content scanned.",
     companyVerification,
+    domainVerification,
+    ocrEvidence,
     extractedEntities: {
       emails: extractedEmails,
       upiIds: extractedUpiIds,
@@ -816,60 +990,124 @@ export function analyzeScam(text = "", filename = "") {
 }
 
 /**
- * High-performance Async Scanner that fuses deterministic MCA/regex analysis with deep AI intelligence.
+ * High-performance Async Scanner that fuses deterministic MCA/regex/domain analysis,
+ * live DNS/Wikidata checks, and deep AI intelligence.
  */
 export async function analyzeScamAsync(text = "", filename = "") {
   // 1. Run local multi-stage analyzer immediately
-  const localAnalysis = analyzeScam(text, filename);
+  let localAnalysis = analyzeScam(text, filename);
 
-  // 2. Concurrently run AI analysis
+  // 2. Run live DNS & public entity verification + contextual Groq/xAI AI analysis concurrently
   try {
-    const aiResult = await analyzeWithAi(text, filename);
+    const [liveCompanyVerification, aiResult] = await Promise.all([
+      verifyCompanyAndDomainLive(
+        text,
+        localAnalysis.companyVerification,
+        localAnalysis.ocrEvidence
+      ).catch(() => localAnalysis.companyVerification),
+      analyzeWithAi(text, filename, {
+        ocrEvidence: localAnalysis.ocrEvidence,
+        companyVerification: localAnalysis.companyVerification,
+        localFlags: localAnalysis.flags,
+      }).catch(() => null),
+    ]);
 
-    if (!aiResult) {
-      return localAnalysis;
+    const mergedCompanyVerification =
+      liveCompanyVerification || localAnalysis.companyVerification;
+    const mergedDomainVerification =
+      mergedCompanyVerification?.domainVerification || localAnalysis.domainVerification;
+
+    // Escalate if live DNS proves a claimed corporate email/site domain does not exist (NXDOMAIN)
+    let liveDnsFlags = [...localAnalysis.flags];
+    let liveDnsRiskBoost = 0;
+    let forceScamFromDns = false;
+    if (
+      mergedDomainVerification?.dnsStatus === "NXDOMAIN_INVALID" &&
+      mergedCompanyVerification?.liveSourceVerification?.dnsCheckedDomain
+    ) {
+      const badDom = mergedCompanyVerification.liveSourceVerification.dnsCheckedDomain;
+      if (!liveDnsFlags.some((f) => f.id === "nonexistent_dns_domain")) {
+        forceScamFromDns = true;
+        liveDnsRiskBoost = 60;
+        liveDnsFlags.push({
+          id: "nonexistent_dns_domain",
+          type: "risk",
+          severity: "CRITICAL",
+          label: `Non-Existent / Unregistered Domain (DNS NXDOMAIN): ${badDom}`,
+          score: 60,
+          description: `Live DNS resolution confirmed that "${badDom}" does not exist or has no active DNS records, indicating a fabricated scam domain.`,
+          matchedPhrase: badDom,
+        });
+      }
     }
 
-    // 3. Intelligent Synthesis: Fuse Local + AI Results
-    const localVerdict = (localAnalysis.verdict || "").toLowerCase();
+    const baseRisk = Math.min(100, localAnalysis.riskScore + liveDnsRiskBoost);
+
+    if (!aiResult) {
+      const upgradedVerdict = forceScamFromDns ? "Scam" : localAnalysis.verdict;
+      const upgradedRisk = forceScamFromDns ? Math.max(85, baseRisk) : baseRisk;
+      return {
+        ...localAnalysis,
+        riskScore: upgradedRisk,
+        verdict: upgradedVerdict,
+        status: upgradedVerdict === "Scam" ? "scam" : localAnalysis.status,
+        companyVerification: mergedCompanyVerification,
+        domainVerification: mergedDomainVerification,
+        flags: liveDnsFlags,
+        aiAssisted: false,
+      };
+    }
+
+    // 3. Intelligent Synthesis: Fuse Local + Live Domain + AI Results
+    const localVerdict = (forceScamFromDns ? "scam" : localAnalysis.verdict || "").toLowerCase();
     const aiVerdict = (aiResult.verdict || "").toLowerCase();
 
-    const isLocalScam = localVerdict === "scam" || localAnalysis.riskScore >= 70;
-    const isAiScam = aiVerdict === "scam" || aiResult.riskScore >= 70;
+    const isLocalScam = localVerdict === "scam" || baseRisk >= 75;
+    const isAiScam = aiVerdict === "scam" || aiResult.riskScore >= 75;
     const isEitherScam = isLocalScam || isAiScam;
 
-    const isLocalSuspicious = localVerdict === "suspicious" || localAnalysis.riskScore >= 35;
-    const isAiSuspicious = aiVerdict === "suspicious" || aiResult.riskScore >= 35;
+    const isLocalSuspicious = localVerdict === "suspicious" || baseRisk >= 40;
+    const isAiSuspicious = aiVerdict === "suspicious" || aiResult.riskScore >= 40;
     const isEitherSuspicious = isLocalSuspicious || isAiSuspicious;
 
     let finalVerdict = "Needs Verification";
-    let finalRisk = Math.max(localAnalysis.riskScore, aiResult.riskScore);
+    let finalRisk = Math.max(baseRisk, aiResult.riskScore);
 
     if (isEitherScam) {
       finalVerdict = "Scam";
-      finalRisk = Math.max(85, localAnalysis.riskScore, aiResult.riskScore);
+      finalRisk = Math.max(85, baseRisk, aiResult.riskScore);
     } else if (isEitherSuspicious) {
       finalVerdict = "Suspicious";
-      finalRisk = Math.max(35, localAnalysis.riskScore, aiResult.riskScore);
-    } else if (localVerdict === "genuine" && (aiVerdict === "genuine" || aiVerdict === "legitimate" || aiVerdict === "safe") && finalRisk < 20) {
+      finalRisk = Math.max(45, baseRisk, aiResult.riskScore);
+    } else if (
+      localVerdict === "genuine" &&
+      (aiVerdict === "genuine" || aiVerdict === "legitimate" || aiVerdict === "safe") &&
+      finalRisk < 20
+    ) {
       finalVerdict = "Genuine";
-      finalRisk = Math.min(localAnalysis.riskScore, aiResult.riskScore);
+      finalRisk = Math.min(baseRisk, aiResult.riskScore);
     } else {
       finalVerdict = "Needs Verification";
-      finalRisk = Math.max(25, localAnalysis.riskScore, aiResult.riskScore);
+      finalRisk = Math.max(25, baseRisk, aiResult.riskScore);
     }
 
-    // Combine anomalies and recommendations
-    const mergedFlags = [...localAnalysis.flags];
+    // Combine anomalies without near-duplicates
+    const mergedFlags = [...liveDnsFlags];
     if (aiResult.detectedAnomalies?.length > 0) {
       aiResult.detectedAnomalies.forEach((anomaly, i) => {
-        if (!mergedFlags.some((f) => f.label.toLowerCase().includes(anomaly.toLowerCase()))) {
+        const lowerAnom = anomaly.toLowerCase();
+        const duplicate = mergedFlags.some(
+          (f) =>
+            f.label.toLowerCase().includes(lowerAnom.slice(0, 22)) ||
+            lowerAnom.includes((f.matchedPhrase || "").toLowerCase())
+        );
+        if (!duplicate) {
           mergedFlags.push({
             id: `ai_anomaly_${i}`,
             type: "risk",
             severity: "HIGH",
             label: anomaly,
-            score: 25,
+            score: 20,
             description: "Contextual anomaly identified by AI forensics model.",
             matchedPhrase: anomaly,
           });
@@ -878,23 +1116,41 @@ export async function analyzeScamAsync(text = "", filename = "") {
     }
 
     let primaryReason = aiResult.primaryReason || localAnalysis.primaryReason;
-    if (finalVerdict === "Scam" && !primaryReason.toLowerCase().includes("scam") && !primaryReason.toLowerCase().includes("fraud") && !primaryReason.toLowerCase().includes("demand")) {
+    if (
+      finalVerdict === "Scam" &&
+      !primaryReason.toLowerCase().includes("scam") &&
+      !primaryReason.toLowerCase().includes("fraud") &&
+      !primaryReason.toLowerCase().includes("demand") &&
+      !primaryReason.toLowerCase().includes("impersonat")
+    ) {
       primaryReason = `High-risk fraud detected: ${primaryReason}`;
     }
 
     return {
       ...localAnalysis,
-      riskScore: finalRisk,
+      riskScore: Math.min(100, finalRisk),
       confidenceScore: Math.max(localAnalysis.confidenceScore, aiResult.confidenceScore),
       verdict: finalVerdict,
-      status: finalVerdict === "Scam" ? "scam" : finalVerdict === "Suspicious" ? "suspicious" : finalVerdict === "Genuine" ? "safe" : "unverified",
+      status:
+        finalVerdict === "Scam"
+          ? "scam"
+          : finalVerdict === "Suspicious"
+          ? "suspicious"
+          : finalVerdict === "Genuine"
+          ? "safe"
+          : "unverified",
       primaryReason,
       detailedExplanation: aiResult.detailedExplanation || localAnalysis.detailedExplanation || "",
+      aiSource: aiResult.source || "AI Intelligence Engine",
+      aiCompanyStatus: aiResult.companyVerificationStatus || null,
       aiAssisted: true,
+      companyVerification: mergedCompanyVerification,
+      domainVerification: mergedDomainVerification,
       flags: mergedFlags,
-      recommendedActions: aiResult.recommendedActions?.length > 0
-        ? aiResult.recommendedActions
-        : localAnalysis.recommendedActions,
+      recommendedActions:
+        aiResult.recommendedActions?.length > 0
+          ? aiResult.recommendedActions
+          : localAnalysis.recommendedActions,
     };
   } catch (err) {
     console.warn("AI synthesis fallback to local analysis:", err);
