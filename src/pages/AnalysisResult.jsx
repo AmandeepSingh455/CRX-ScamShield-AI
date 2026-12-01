@@ -17,6 +17,8 @@ import {
   Building2,
   PhoneCall,
   CheckCircle2,
+  Globe,
+  FileSearch,
 } from "lucide-react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { motion } from "framer-motion";
@@ -237,8 +239,8 @@ ${text.slice(0, 300)}...
       });
     }
 
-    if (result.companyVerification?.verifiedCompany) {
-      if (yPosition > 230) {
+    if (result.companyVerification?.verifiedCompany || result.companyVerification?.primaryCompany || result.domainVerification) {
+      if (yPosition > 225) {
         doc.addPage();
         yPosition = 20;
       }
@@ -246,14 +248,41 @@ ${text.slice(0, 300)}...
       doc.setTextColor(primaryColor);
       doc.setFont("helvetica", "bold");
       doc.setFontSize(11);
-      doc.text("MCA REGISTRATION & CIN COMPLIANCE:", 15, yPosition);
+      doc.text("COMPANY & DOMAIN VERIFICATION STATUS:", 15, yPosition);
       yPosition += 5.5;
       doc.setFont("helvetica", "normal");
       doc.setFontSize(9.5);
-      doc.text(`Entity: ${result.companyVerification.verifiedCompany.name} | CIN: ${result.companyVerification.verifiedCompany.cin}`, 15, yPosition);
-      yPosition += 5;
-      doc.text(`Sector: ${result.companyVerification.verifiedCompany.sector} | Domain: ${result.companyVerification.verifiedCompany.domain}`, 15, yPosition);
-      yPosition += 8;
+      const comp = result.companyVerification?.verifiedCompany || result.companyVerification?.primaryCompany;
+      if (comp) {
+        doc.text(`Target Company: ${comp.name}${comp.cin ? ` | CIN: ${comp.cin}` : ""} | Official Domain: ${comp.domain || "N/A"}`, 15, yPosition);
+        yPosition += 5;
+      }
+      if (result.domainVerification) {
+        doc.text(`Domain Status: ${result.domainVerification.statusLabel} | Affiliation: ${result.domainVerification.affiliationStatus}`, 15, yPosition);
+        yPosition += 5;
+        if (result.domainVerification.dnsStatus && result.domainVerification.dnsStatus !== "NOT_CHECKED") {
+          doc.text(`Live DNS Verification: ${result.domainVerification.dnsStatus}`, 15, yPosition);
+          yPosition += 5;
+        }
+      }
+      yPosition += 4;
+    }
+
+    if (result.detailedExplanation) {
+      if (yPosition > 235) {
+        doc.addPage();
+        yPosition = 20;
+      }
+      doc.setTextColor(primaryColor);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(11);
+      doc.text("DETAILED AI & CORRELATED ANALYSIS:", 15, yPosition);
+      yPosition += 5.5;
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(9);
+      const aiLines = doc.splitTextToSize(result.detailedExplanation, 175);
+      doc.text(aiLines.slice(0, 12), 15, yPosition);
+      yPosition += Math.min(aiLines.length, 12) * 4.5 + 6;
     }
 
     if (riskScore >= 40) {
@@ -298,13 +327,13 @@ ${text.slice(0, 300)}...
   };
 
   const getSeverityColors = () => {
-    if (riskScore >= 70 || verdict === "Scam") {
+    if (riskScore >= 75 || verdict === "Scam") {
       return {
         bg: "bg-red-500/10 dark:bg-red-500/15",
         border: "border-red-200 dark:border-red-900/60",
         text: "text-red-600 dark:text-red-400",
         badge: "bg-red-500 text-white font-bold",
-        verdictLabel: "SCAM DETECTED",
+        verdictLabel: "CONFIRMED FRAUD / SCAM",
         statusText: "HIGH THREAT",
         icon: <ShieldAlert className="w-8 h-8 text-red-500" />,
       };
@@ -314,18 +343,18 @@ ${text.slice(0, 300)}...
         border: "border-amber-200 dark:border-amber-900/60",
         text: "text-amber-600 dark:text-amber-400",
         badge: "bg-amber-500 text-slate-950 font-bold",
-        verdictLabel: "SUSPICIOUS DOCUMENT",
-        statusText: "MODERATE RISK",
+        verdictLabel: "SUSPICIOUS CONTENT",
+        statusText: "MODERATE-HIGH RISK",
         icon: <AlertTriangle className="w-8 h-8 text-amber-500" />,
       };
-    } else if (verdict === "Needs Verification" || riskScore >= 15) {
+    } else if (verdict === "Needs Verification" || riskScore >= 20) {
       return {
         bg: "bg-blue-500/10 dark:bg-blue-500/15",
         border: "border-blue-200 dark:border-blue-900/60",
         text: "text-blue-600 dark:text-blue-400",
         badge: "bg-blue-600 text-white font-bold",
-        verdictLabel: "NEEDS VERIFICATION",
-        statusText: "UNVERIFIED CREDENTIALS",
+        verdictLabel: "INSUFFICIENT EVIDENCE",
+        statusText: "NEEDS VERIFICATION",
         icon: <AlertTriangle className="w-8 h-8 text-blue-500" />,
       };
     } else {
@@ -334,7 +363,7 @@ ${text.slice(0, 300)}...
         border: "border-emerald-200 dark:border-emerald-900/60",
         text: "text-emerald-600 dark:text-emerald-400",
         badge: "bg-emerald-500 text-white font-bold",
-        verdictLabel: "SAFE & GENUINE",
+        verdictLabel: "VERIFIED AUTHENTIC",
         statusText: "VERIFIED SAFE",
         icon: <ShieldCheck className="w-8 h-8 text-emerald-500" />,
       };
@@ -487,21 +516,25 @@ ${text.slice(0, 300)}...
               </div>
             </div>
             <div className="xl:col-span-3 space-y-6">
-              {/* Executive Forensic Assessment & Reasons */}
+              {/* Executive Forensic Assessment & Detailed AI Analysis */}
               <div className="rounded-2xl border border-border-color bg-card-bg p-5 shadow-sm space-y-3 card-premium text-left">
-                <div className="flex items-center justify-between border-b border-border-color pb-2.5">
+                <div className="flex items-center justify-between border-b border-border-color pb-2.5 flex-wrap gap-2">
                   <h3 className="text-xs font-bold text-text-primary dark:text-accent-color uppercase tracking-wider flex items-center gap-1.5">
                     <Sparkles className="w-4 h-4 text-accent-color" />
-                    Forensic Verdict & Rationale
+                    Detailed AI & Forensic Verdict Rationale
                   </h3>
-                  {result.aiAssisted && (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-500 border border-blue-500/20">
-                      AI Enhanced Analysis
+                  {result.aiAssisted ? (
+                    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-blue-500/10 text-blue-500 border border-blue-500/20">
+                      {result.aiSource || "AI Enhanced Analysis"}
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-slate-500/10 text-text-secondary border border-border-color">
+                      Local Forensic Engine
                     </span>
                   )}
                 </div>
                 <p className="text-sm font-semibold text-text-primary leading-snug">
-                  {result.primaryReason || (riskScore >= 70 ? "High-threat scam indicators identified." : "Document verified with standard corporate parameters.")}
+                  {result.primaryReason || (riskScore >= 75 ? "High-threat scam indicators identified." : "Document evaluated with multi-factor forensic rules.")}
                 </p>
                 {result.detailedExplanation && (
                   <p className="text-xs text-text-secondary leading-relaxed">
@@ -509,6 +542,64 @@ ${text.slice(0, 300)}...
                   </p>
                 )}
               </div>
+
+              {/* OCR & Structured Poster/Document Evidence Card */}
+              {result.ocrEvidence && (
+                <div className="rounded-2xl border border-border-color bg-card-bg p-5 shadow-sm space-y-3 text-left card-premium">
+                  <div className="flex items-center justify-between border-b border-border-color pb-2.5">
+                    <h3 className="text-xs font-bold text-text-primary dark:text-accent-color uppercase tracking-wider flex items-center gap-1.5">
+                      <FileSearch className="w-4 h-4 text-blue-500" />
+                      OCR & Structured Document Evidence
+                    </h3>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-500 border border-blue-500/20">
+                      {result.ocrEvidence.documentType}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <div className="p-2.5 rounded-xl bg-app-bg/50 border border-border-color">
+                      <span className="text-[10px] font-bold text-text-secondary uppercase block">Poster Author / Affiliation</span>
+                      <span className="font-semibold text-text-primary mt-0.5 block">
+                        {result.ocrEvidence.posterAffiliation
+                          ? `${result.ocrEvidence.posterAuthor || "Poster"} @ ${result.ocrEvidence.posterAffiliation}`
+                          : "Not specified / Direct document"}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-app-bg/50 border border-border-color">
+                      <span className="text-[10px] font-bold text-text-secondary uppercase block">Job Requisition / Ref ID</span>
+                      <span className={`font-semibold mt-0.5 block ${result.ocrEvidence.jobRequisitionPresent ? "text-emerald-500" : "text-amber-500"}`}>
+                        {result.ocrEvidence.jobRequisitionPresent ? "Present in Document" : "Missing / Not Provided"}
+                      </span>
+                    </div>
+                  </div>
+
+                  {result.ocrEvidence.callToActions?.length > 0 && (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs">
+                      <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase block mb-1">
+                        Engagement-Bait Call-to-Actions Found
+                      </span>
+                      <ul className="list-disc pl-4 space-y-0.5 text-text-primary">
+                        {result.ocrEvidence.callToActions.map((cta, idx) => (
+                          <li key={idx} className="font-mono text-[11px]">{cta}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {result.ocrEvidence.disclaimers?.length > 0 && (
+                    <div className="p-3 rounded-xl bg-app-bg/60 border border-border-color text-xs">
+                      <span className="text-[10px] font-bold text-text-secondary uppercase block mb-1">
+                        Fine-Print Disclaimers Extracted
+                      </span>
+                      <ul className="list-disc pl-4 space-y-0.5 text-text-secondary text-[11px]">
+                        {result.ocrEvidence.disclaimers.map((d, idx) => (
+                          <li key={idx}>{d}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Needs Verification Checklist Box */}
               {verdict === "Needs Verification" && (
@@ -585,61 +676,105 @@ ${text.slice(0, 300)}...
                 </div>
               )}
 
-              {/* MCA Corporate Registration & 21-digit CIN Verification Section */}
-              {result.companyVerification && (result.companyVerification.verifiedCompany || result.companyVerification.fakeCinMatch || result.companyVerification.matchedCompanies?.length > 0) && (
+              {/* Company & Domain Verification Section */}
+              {(result.companyVerification?.primaryCompany || result.companyVerification?.verifiedCompany || result.companyVerification?.fakeCinMatch || result.companyVerification?.matchedCompanies?.length > 0 || result.domainVerification) && (
                 <div className="rounded-2xl border border-border-color bg-card-bg p-5 shadow-sm space-y-3.5 text-left card-premium">
-                  <div className="flex items-center justify-between border-b border-border-color pb-3">
+                  <div className="flex items-center justify-between border-b border-border-color pb-3 flex-wrap gap-2">
                     <h3 className="text-xs font-bold text-text-primary dark:text-accent-color uppercase tracking-wider flex items-center gap-1.5">
                       <Building2 className="w-4 h-4 text-accent-color" />
-                      {t("mcaVerificationTitle")}
+                      Company & Domain Verification Status
                     </h3>
 
-                    {result.companyVerification.fakeCinMatch ? (
+                    {result.companyVerification?.fakeCinMatch || result.domainVerification?.status === "LOOKALIKE_SPOOF_DOMAIN" || result.domainVerification?.status === "DOMAIN_MISMATCH_IMPERSONATION" || result.domainVerification?.dnsStatus === "NXDOMAIN_INVALID" ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-500/10 text-red-500 border border-red-500/20">
-                        Fake / Invalid CIN
+                        {result.companyVerification?.fakeCinMatch ? "Fake / Invalid CIN" : "Impersonation / Domain Mismatch"}
                       </span>
-                    ) : result.companyVerification.cinMismatch ? (
+                    ) : result.companyVerification?.cinMismatch || result.domainVerification?.thirdPartyMismatch ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/10 text-amber-500 border border-amber-500/20">
-                        CIN Mismatch
+                        {result.domainVerification?.thirdPartyMismatch ? "Third-Party Unaffiliated" : "CIN Mismatch"}
                       </span>
-                    ) : result.companyVerification.verifiedCompany ? (
+                    ) : result.domainVerification?.hasOfficialDomainEmail || result.domainVerification?.hasCareerPortalLink || result.companyVerification?.verifiedCompany ? (
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 flex items-center gap-1">
                         <CheckCircle2 className="w-3 h-3 text-emerald-500" />
-                        MCA Verified Active
+                        Verified Corporate Credentials
                       </span>
                     ) : (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                        Enterprise Mentioned
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-500/10 text-blue-500 border border-blue-500/20">
+                        Company Referenced (Unverified Listing)
                       </span>
                     )}
                   </div>
 
-                  {result.companyVerification.verifiedCompany && (
-                    <div className="space-y-2 text-xs">
-                      <div className="flex justify-between py-1 border-b border-border-color/30">
-                        <span className="text-text-secondary">{t("companyName")}:</span>
-                        <span className="font-bold text-text-primary text-right">{result.companyVerification.verifiedCompany.name}</span>
+                  {/* Verified MCA Company OR Global Target Brand Details */}
+                  {(result.companyVerification?.verifiedCompany || result.companyVerification?.primaryCompany) && (() => {
+                    const comp = result.companyVerification?.verifiedCompany || result.companyVerification?.primaryCompany;
+                    return (
+                      <div className="space-y-2 text-xs">
+                        <div className="flex justify-between py-1 border-b border-border-color/30">
+                          <span className="text-text-secondary">Identified Target Company:</span>
+                          <span className="font-bold text-text-primary text-right">{comp.name}</span>
+                        </div>
+                        {comp.cin && (
+                          <div className="flex justify-between py-1 border-b border-border-color/30">
+                            <span className="text-text-secondary">{t("verifiedCIN")}:</span>
+                            <span className="font-mono font-bold text-accent-color">{comp.cin}</span>
+                          </div>
+                        )}
+                        {comp.sector && (
+                          <div className="flex justify-between py-1 border-b border-border-color/30">
+                            <span className="text-text-secondary">{t("sector")}:</span>
+                            <span className="text-text-primary">{comp.sector}</span>
+                          </div>
+                        )}
+                        {comp.domain && (
+                          <div className="flex justify-between py-1 border-b border-border-color/30">
+                            <span className="text-text-secondary">{t("officialDomain")}:</span>
+                            <span className="font-mono text-accent-color">{comp.domain}</span>
+                          </div>
+                        )}
+                        {comp.city && (
+                          <div className="flex justify-between py-1 border-b border-border-color/30">
+                            <span className="text-text-secondary">{t("headquarters")}:</span>
+                            <span className="text-text-primary">{comp.city}, {comp.state}</span>
+                          </div>
+                        )}
                       </div>
-                      <div className="flex justify-between py-1 border-b border-border-color/30">
-                        <span className="text-text-secondary">{t("verifiedCIN")}:</span>
-                        <span className="font-mono font-bold text-accent-color">{result.companyVerification.verifiedCompany.cin}</span>
+                    );
+                  })()}
+
+                  {/* Domain & Affiliation Verification Box */}
+                  {result.domainVerification && (
+                    <div className="p-3.5 rounded-xl bg-app-bg/50 border border-border-color space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-bold text-text-primary flex items-center gap-1.5">
+                          <Globe className="w-3.5 h-3.5 text-blue-500" />
+                          Domain Verification: {result.domainVerification.statusLabel}
+                        </span>
+                        {result.domainVerification.dnsStatus && result.domainVerification.dnsStatus !== "NOT_CHECKED" && (
+                          <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                            result.domainVerification.dnsStatus === "NXDOMAIN_INVALID"
+                              ? "bg-red-500/10 text-red-500 border-red-500/20"
+                              : "bg-emerald-500/10 text-emerald-500 border-emerald-500/20"
+                          }`}>
+                            DNS: {result.domainVerification.dnsStatus}
+                          </span>
+                        )}
                       </div>
-                      <div className="flex justify-between py-1 border-b border-border-color/30">
-                        <span className="text-text-secondary">{t("sector")}:</span>
-                        <span className="text-text-primary">{result.companyVerification.verifiedCompany.sector}</span>
+                      <div className="text-[11px] font-semibold text-text-secondary">
+                        Affiliation: <span className="text-text-primary">{result.domainVerification.affiliationStatus}</span>
                       </div>
-                      <div className="flex justify-between py-1 border-b border-border-color/30">
-                        <span className="text-text-secondary">{t("officialDomain")}:</span>
-                        <span className="font-mono text-accent-color">{result.companyVerification.verifiedCompany.domain}</span>
-                      </div>
-                      <div className="flex justify-between py-1">
-                        <span className="text-text-secondary">{t("headquarters")}:</span>
-                        <span className="text-text-primary">{result.companyVerification.verifiedCompany.city}, {result.companyVerification.verifiedCompany.state}</span>
-                      </div>
+                      <p className="text-[11px] text-text-secondary leading-relaxed">
+                        {result.domainVerification.explanation}
+                      </p>
+                      {result.companyVerification?.liveSourceVerification?.publicEntityMatch && (
+                        <div className="text-[10px] text-text-secondary pt-1 border-t border-border-color/40">
+                          Public Registry Check: <strong>{result.companyVerification.liveSourceVerification.publicEntityMatch.title}</strong> ({result.companyVerification.liveSourceVerification.publicEntityMatch.description}) — entity existence confirmed, poster authorization still requires official domain/job portal verification.
+                        </div>
+                      )}
                     </div>
                   )}
 
-                  {result.companyVerification.fakeCinMatch && (
+                  {result.companyVerification?.fakeCinMatch && (
                     <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-500 space-y-1">
                       <div className="font-bold flex items-center gap-1.5">
                         <ShieldAlert className="w-4 h-4 text-red-500" />
@@ -648,16 +783,6 @@ ${text.slice(0, 300)}...
                       <div className="text-[11px] text-red-500/80 leading-relaxed">
                         This registration number fails the 21-digit alphanumeric Ministry of Corporate Affairs standard. It is likely forged to fabricate legitimacy.
                       </div>
-                    </div>
-                  )}
-
-                  {!result.companyVerification.verifiedCompany && result.companyVerification.matchedCompanies?.length > 0 && (
-                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-500 space-y-1">
-                      <span className="font-bold">Claimed Enterprise: </span>
-                      <span>{result.companyVerification.matchedCompanies[0].name}</span>
-                      <p className="text-[10px] text-amber-500/80">
-                        Always cross-verify that the offer was sent from the corporate domain (@{result.companyVerification.matchedCompanies[0].domain}) and not a free public Gmail or Telegram handle.
-                      </p>
                     </div>
                   )}
                 </div>
@@ -686,23 +811,29 @@ ${text.slice(0, 300)}...
                       </div>
                     )
                   ) : (
-                    flags.map((flag) => (
+                    flags.map((flag) => {
+                      const isMitigating = flag.type === "mitigating" || flag.score < 0;
+                      return (
                       <div
                         key={flag.id}
                         className="p-4 rounded-xl border border-border-color bg-app-bg/40 space-y-2 text-left"
                       >
-                        <div className="flex justify-between items-start">
+                        <div className="flex justify-between items-start gap-2">
                           <span className="text-xs font-bold text-text-primary flex items-center gap-1.5">
-                            <span className="w-1.5 h-1.5 rounded-full bg-danger-color animate-pulse" />
+                            <span className={`w-1.5 h-1.5 rounded-full ${isMitigating ? "bg-emerald-500" : "bg-danger-color animate-pulse"}`} />
                             {flag.label}
                           </span>
-                          <span className="text-[10px] font-bold font-mono text-danger-color bg-danger-color/10 px-2 py-0.5 rounded border border-danger-color/20">
-                            +{flag.score} Pts
+                          <span className={`text-[10px] font-bold font-mono px-2 py-0.5 rounded border shrink-0 ${
+                            isMitigating
+                              ? "text-emerald-500 bg-emerald-500/10 border-emerald-500/20"
+                              : "text-danger-color bg-danger-color/10 border-danger-color/20"
+                          }`}>
+                            {flag.score > 0 ? `+${flag.score}` : flag.score} Pts
                           </span>
                         </div>
                         <p className="text-[11px] text-text-secondary">
-                          Matched Keyword:{" "}
-                          <span className="font-semibold text-warning-color font-mono">
+                          {isMitigating ? "Verified Marker: " : "Matched Evidence: "}
+                          <span className={`font-semibold font-mono ${isMitigating ? "text-emerald-500" : "text-warning-color"}`}>
                             &ldquo;{flag.matchedPhrase}&rdquo;
                           </span>
                         </p>
@@ -710,7 +841,8 @@ ${text.slice(0, 300)}...
                           {flag.description}
                         </p>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>

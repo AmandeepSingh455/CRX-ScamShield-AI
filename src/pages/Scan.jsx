@@ -648,25 +648,37 @@ export default function Scan() {
 
                 {/* Primary Reason / Forensic summary */}
                 {selectedScan.result?.primaryReason && (
-                  <div className={`p-4 rounded-xl text-xs leading-relaxed border ${
-                    (selectedScan.result?.riskScore ?? 0) >= 50
+                  <div className={`p-4 rounded-xl text-xs leading-relaxed border space-y-1.5 ${
+                    selectedScan.result?.verdict === "Scam" || (selectedScan.result?.riskScore ?? 0) >= 75
                       ? "bg-red-50 dark:bg-red-500/10 border-red-200 dark:border-red-500/20 text-red-700 dark:text-red-400"
-                      : (selectedScan.result?.riskScore ?? 0) >= 35
+                      : selectedScan.result?.verdict === "Suspicious" || (selectedScan.result?.riskScore ?? 0) >= 35
                       ? "bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/20 text-amber-700 dark:text-amber-400"
                       : selectedScan.result?.verdict === "Needs Verification"
                       ? "bg-blue-50 dark:bg-blue-500/10 border-blue-200 dark:border-blue-500/20 text-blue-700 dark:text-blue-400"
                       : "bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/20 text-emerald-700 dark:text-emerald-400"
                   }`}>
-                    <span className="font-bold text-sm block mb-1">
-                      {(selectedScan.result?.riskScore ?? 0) >= 70
-                        ? "Scam Verdict Explanation"
-                        : (selectedScan.result?.riskScore ?? 0) >= 35
-                        ? "Cautionary Diagnostic Findings"
-                        : selectedScan.result?.verdict === "Needs Verification"
-                        ? "Verification Advisory"
-                        : "Authenticity Verification Summary"}
-                    </span>
-                    {selectedScan.result.primaryReason}
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-bold text-sm block">
+                        {selectedScan.result?.verdict === "Scam" || (selectedScan.result?.riskScore ?? 0) >= 75
+                          ? "Confirmed Fraud Explanation"
+                          : selectedScan.result?.verdict === "Suspicious" || (selectedScan.result?.riskScore ?? 0) >= 35
+                          ? "Suspicious Recruitment Findings"
+                          : selectedScan.result?.verdict === "Needs Verification"
+                          ? "Insufficient Verification Evidence"
+                          : "Verified Authentic Summary"}
+                      </span>
+                      {selectedScan.result?.aiAssisted && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                          {selectedScan.result.aiSource || "AI Enhanced"}
+                        </span>
+                      )}
+                    </div>
+                    <p>{selectedScan.result.primaryReason}</p>
+                    {selectedScan.result?.domainVerification && (
+                      <p className="text-[11px] opacity-90 pt-1 border-t border-current/15">
+                        <strong>Domain & Affiliation:</strong> {selectedScan.result.domainVerification.statusLabel} ({selectedScan.result.domainVerification.affiliationStatus})
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -677,15 +689,18 @@ export default function Scan() {
                       Detected Indicators ({selectedScan.result.flags.length})
                     </span>
                     <div className="flex flex-wrap gap-2">
-                      {selectedScan.result.flags.map((f, i) => (
-                        <span
-                          key={i}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#f8fafc] dark:bg-[#131d38] border border-[#e2e8f0] dark:border-slate-700/60 text-[#0f172a] dark:text-slate-200 text-xs font-medium"
-                        >
-                          <span className="w-2 h-2 rounded-full bg-red-500" />
-                          <strong>{f.label}</strong> (+{f.score})
-                        </span>
-                      ))}
+                      {selectedScan.result.flags.map((f, i) => {
+                        const isMitigating = f.type === "mitigating" || f.score < 0;
+                        return (
+                          <span
+                            key={i}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#f8fafc] dark:bg-[#131d38] border border-[#e2e8f0] dark:border-slate-700/60 text-[#0f172a] dark:text-slate-200 text-xs font-medium"
+                          >
+                            <span className={`w-2 h-2 rounded-full ${isMitigating ? "bg-emerald-500" : "bg-red-500"}`} />
+                            <strong>{f.label}</strong> ({f.score > 0 ? `+${f.score}` : f.score})
+                          </span>
+                        );
+                      })}
                     </div>
                   </div>
                 ) : (
