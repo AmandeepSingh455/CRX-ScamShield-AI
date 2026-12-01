@@ -2,7 +2,10 @@ import React, { useState, useRef, useEffect } from "react";
 import { useApp } from "../context/AppContext";
 import Navbar from "../components/Navbar";
 import { analyzeScam, analyzeScamAsync } from "../utils/scamAnalyzer";
-import { createWorker } from "tesseract.js";
+import {
+  extractTextFromImageFile,
+  extractTextFromPdfFile,
+} from "../utils/ocrProcessor";
 import {
   Plus,
   Search,
@@ -173,23 +176,16 @@ export default function Scan() {
     return nameMatch || verdictMatch || textMatch;
   });
 
-  // OCR Worker execution
+  // Multi-pass OCR Worker execution
   const runOcr = async (imageSource) => {
     setIsOcrProcessing(true);
     setOcrProgress(0);
     try {
-      const worker = await createWorker("eng", 1, {
-        logger: (m) => {
-          if (m.status === "recognizing text") {
-            setOcrProgress(Math.round(m.progress * 100));
-          }
-        },
-      });
-      const {
-        data: { text: extractedText },
-      } = await worker.recognize(imageSource);
-      await worker.terminate();
-      return extractedText.trim();
+      const { text: extractedText } = await extractTextFromImageFile(
+        imageSource,
+        (pct) => setOcrProgress(pct)
+      );
+      return (extractedText || "").trim();
     } catch (err) {
       console.error("OCR execution error:", err);
       addToast("OCR text extraction failed. Using file name & metadata.", "warning");
@@ -270,10 +266,35 @@ export default function Scan() {
             `[SCANNED DOCUMENT IMAGE: ${uploadedFile.name}]\nNo direct text recognized by OCR. Click Analyse to perform forensic verification on available document metadata.`
           );
         }
-      } else if (uploadedFile.name.endsWith(".pdf")) {
-        setTextInput(
-          `OFFICIAL APPOINTMENT / OFFER DOCUMENT [${uploadedFile.name}]\nCorporate verification & offer document loaded.\nPlease verify corporate identification, HR contacts, and terms.`
-        );
+      } else if (uploadedFile.name.toLowerCase().endsWith(".pdf")) {
+        setIsOcrProcessing(true);
+        setOcrProgress(0);
+        try {
+          const pdfResult = await extractTextFromPdfFile(uploadedFile, (pct) =>
+            setOcrProgress(pct)
+          );
+          if (pdfResult.text && pdfResult.text.trim()) {
+            setTextInput(pdfResult.text.trim());
+            addToast(
+              `Extracted text from ${pdfResult.pageCount} PDF page(s)${pdfResult.usedOcrFallback ? " via OCR" : ""}.`,
+              "success"
+            );
+          } else {
+            setTextInput(
+              `[PDF DOCUMENT: ${uploadedFile.name}]\nNo selectable or OCR-readable text detected inside this PDF.`
+            );
+            addToast("No readable text extracted from PDF.", "warning");
+          }
+        } catch (pdfErr) {
+          console.error("PDF extraction error:", pdfErr);
+          setTextInput(
+            `[PDF DOCUMENT: ${uploadedFile.name}]\nCould not parse PDF pages locally.`
+          );
+          addToast("PDF text extraction failed.", "warning");
+        } finally {
+          setIsOcrProcessing(false);
+          setOcrProgress(0);
+        }
       } else {
         const reader = new FileReader();
         reader.onload = (e) => {
