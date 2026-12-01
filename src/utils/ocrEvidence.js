@@ -117,7 +117,7 @@ export function extractOcrEvidence(text = "", filename = "") {
   const lines = safeText.split("\n").map((l) => l.trim()).filter(Boolean);
 
   const affiliationMatch = safeText.match(
-    /([A-Za-z][A-Za-z0-9 &.\-]{2,45})\s*@\s*([A-Z][A-Za-z0-9 &.\-]{2,55})/
+    /([A-Za-z][A-Za-z0-9 &.-]{2,45})\s*@\s*([A-Z][A-Za-z0-9 &.-]{2,55})/
   );
   if (affiliationMatch) {
     posterRole = affiliationMatch[1].trim();
