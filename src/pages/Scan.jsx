@@ -25,6 +25,7 @@ import {
   Trash2,
   RefreshCw,
   Globe,
+  MessageSquare,
 } from "lucide-react";
 import { useNavigate, useLocation } from "react-router-dom";
 
@@ -61,7 +62,7 @@ const convertToBase64 = (fileOrBlob) => {
 };
 
 export default function Scan() {
-  const { history, addScan, setActiveScan, deleteScan, addToast, user } = useApp();
+  const { history, addScan, setActiveScan, openAiDiscussion, deleteScan, addToast, user } = useApp();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -490,7 +491,10 @@ export default function Scan() {
                 return (
                   <div
                     key={scan.id}
-                    onClick={() => setSelectedScan(scan)}
+                    onClick={() => {
+                      setSelectedScan(scan);
+                      setActiveScan(scan);
+                    }}
                     className={`group relative p-3 rounded-xl border transition-all cursor-pointer text-left select-none ${
                       isSelected
                         ? "bg-blue-50 dark:bg-blue-600/15 border-blue-200 dark:border-blue-500/50 shadow-xs"
@@ -724,14 +728,25 @@ export default function Scan() {
 
                 {/* Action Buttons */}
                 <div className="flex items-center justify-between pt-3 border-t border-[#e2e8f0] dark:border-slate-800 flex-wrap gap-3">
-                  <button
-                    type="button"
-                    onClick={() => navigate("/analysis-result", { state: { scan: selectedScan } })}
-                    className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold bg-[#2563eb] hover:bg-blue-600 text-white transition-all shadow-sm cursor-pointer"
-                  >
-                    <span>View Full Forensic Report</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => navigate("/analysis-result", { state: { scan: selectedScan } })}
+                      className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold bg-[#2563eb] hover:bg-blue-600 text-white transition-all shadow-sm cursor-pointer"
+                    >
+                      <span>View Full Forensic Report</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openAiDiscussion(selectedScan)}
+                      className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition-all shadow-sm cursor-pointer"
+                    >
+                      <MessageSquare className="w-4 h-4" />
+                      <span>Discuss with AI</span>
+                    </button>
+                  </div>
 
                   <button
                     type="button"

@@ -14,7 +14,7 @@ import {
 import { motion, AnimatePresence } from "framer-motion";
 import {
   streamChatMessage,
-  getApiConfig,
+  checkBackendAiHealth,
   getCustomApiKey,
   saveCustomApiKey,
   clearCustomApiKey,
@@ -28,9 +28,27 @@ const QUICK_PROMPTS = [
   { label: "Telegram Task Scam", query: "Why are Telegram and WhatsApp part-time rating tasks scams?" }
 ];
 
+function classifyScanOutcome(scan) {
+  const result = scan?.result || {};
+  const riskScore = Number(result.riskScore ?? 0);
+  const verdict = String(result.verdict || result.status || "Analysis Complete");
+  const vLower = verdict.toLowerCase();
+
+  const isScam = vLower === "scam" || vLower.includes("scam") || riskScore >= 70;
+  const isSuspicious = !isScam && (vLower.includes("suspicious") || riskScore >= 35);
+  const isNeedsVerification = !isScam && !isSuspicious && (vLower.includes("verification") || riskScore >= 20);
+  const isSafe = !isScam && !isSuspicious && !isNeedsVerification;
+
+  return { riskScore, verdict, isScam, isSuspicious, isNeedsVerification, isSafe };
+}
+
 function extractScanFlags(scan) {
   const result = scan?.result || {};
   const rawFlags =
+    (Array.isArray(result.flags) && result.flags.filter((f) => f?.type !== "mitigating").length > 0
+      ? result.flags.filter((f) => f?.type !== "mitigating")
+      : null) ||
+    (Array.isArray(result.detectedAnomalies) && result.detectedAnomalies.length > 0 && result.detectedAnomalies) ||
     (Array.isArray(result.indicators) && result.indicators.length > 0 && result.indicators) ||
     (Array.isArray(result.redFlags) && result.redFlags.length > 0 && result.redFlags) ||
     (Array.isArray(result.matchedKeywords) && result.matchedKeywords.length > 0 && result.matchedKeywords) ||
@@ -45,29 +63,58 @@ function extractScanFlags(scan) {
     .filter(Boolean);
 }
 
-function buildScanSummaryMessage(scan, sourceLabel = "Scan Completed") {
-  const riskScore = scan?.result?.riskScore ?? 0;
+function buildScanSummaryMessage(scan, sourceLabel = "Scan Completed", isDiscussionStart = false) {
+  const { riskScore, verdict, isScam, isSuspicious, isNeedsVerification } = classifyScanOutcome(scan);
   const trustScore = Math.max(0, 100 - riskScore);
-  const verdict = scan?.result?.verdict || scan?.result?.status || "Analysis Complete";
   const targetName = scan?.filename || "Submitted Content";
   const flags = extractScanFlags(scan);
-  const summaryReason = scan?.result?.reason || scan?.result?.summary || "";
+  const primaryReason = scan?.result?.primaryReason || scan?.result?.reason || scan?.result?.summary || "";
+  const recommended = Array.isArray(scan?.result?.recommendedActions)
+    ? scan.result.recommendedActions.slice(0, 2)
+    : [];
 
-  let body = `**${sourceLabel}: ${targetName}**\n`;
+  const threatLevel = isScam ? "danger" : isSuspicious ? "warning" : isNeedsVerification ? "info" : "safe";
+
+  let headline = "";
+  let closingInvite = "";
+  if (isScam) {
+    headline = `🚨 **Potential Scam Detected** in **${targetName}**`;
+    closingInvite =
+      "Would you like me to break down the suspicious indicators and exact safety steps for this report?";
+  } else if (isSuspicious) {
+    headline = `⚠️ **Suspicious Indicators Found** in **${targetName}**`;
+    closingInvite =
+      "I've reviewed the anomalies in this report. Ask me to explain the risks or verify the sender's credentials.";
+  } else if (isNeedsVerification) {
+    headline = `ℹ️ **Verification Recommended** for **${targetName}**`;
+    closingInvite =
+      "Would you like guidance on verifying this company's official domain and MCA/CIN credentials?";
+  } else {
+    headline = `✅ **Verified Safe / Low Risk** — **${targetName}**`;
+    closingInvite =
+      "No major scam indicators were triggered in this scan. Ask me anything if you'd still like to double-check details.";
+  }
+
+  let body = `${isDiscussionStart ? `📋 **Discussing Report (${sourceLabel})**\n` : ""}${headline}\n`;
   body += `- **Threat Score:** ${riskScore}% (${trustScore}% Trust) — **${verdict}**\n`;
 
   if (flags.length > 0) {
-    body += `- **Key Findings:** ${flags.join("; ")}\n`;
-  } else if (summaryReason) {
-    body += `- **Finding:** ${summaryReason}\n`;
-  } else {
-    body += `- **Finding:** Review completed. Ask me anything about this offer or check next steps below.`;
+    body += `- **Detected Indicators:** ${flags.join("; ")}\n`;
+  } else if (primaryReason) {
+    body += `- **Assessment:** ${primaryReason}\n`;
   }
+
+  if ((isScam || isSuspicious) && recommended.length > 0) {
+    body += `- **Recommended Action:** ${recommended.join(" • ")}\n`;
+  }
+
+  body += `\n${closingInvite}`;
 
   return {
     id: `scan-summary-${scan?.id || Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     sender: "ai",
     isScanSummary: true,
+    threatLevel,
     scanTarget: targetName,
     riskScore,
     text: body.trim(),
@@ -90,9 +137,17 @@ export default function AiAssistant() {
   const [isTyping, setIsTyping] = useState(false);
   const [isStreamingActive, setIsStreamingActive] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [hasUnreadThreat, setHasUnreadThreat] = useState(false);
   const [isKeyBarOpen, setIsKeyBarOpen] = useState(false);
   const [keyInput, setKeyInput] = useState(() => getCustomApiKey());
-  const [apiStatus, setApiStatus] = useState(() => getApiConfig());
+  const [apiStatus, setApiStatus] = useState({
+    reachable: true,
+    configured: true,
+    valid: null,
+    provider: "Groq AI",
+    model: "openai/gpt-oss-120b",
+    error: null,
+  });
 
   const makeInitialGreeting = () => ({
     id: "init-1",
@@ -122,8 +177,19 @@ export default function AiAssistant() {
   }, [messages, isAiChatOpen, isTyping, isStreamingActive]);
 
   useEffect(() => {
+    let active = true;
+    checkBackendAiHealth(true).then((status) => {
+      if (active) setApiStatus(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (isAiChatOpen) {
       setUnreadCount(0);
+      setHasUnreadThreat(false);
       if (inputRef.current) {
         const timer = setTimeout(() => {
           inputRef.current?.focus();
@@ -143,21 +209,24 @@ export default function AiAssistant() {
     if (!scan) return;
 
     lastSummarizedScanIdRef.current = scan.id || null;
-    const summaryMsg = buildScanSummaryMessage(scan, sourceLabel || "Scan Completed");
+    const summaryMsg = buildScanSummaryMessage(scan, sourceLabel || "Scan Completed", false);
 
     setMessages((prev) => [...prev, summaryMsg]);
     if (!isAiChatOpen) {
       setUnreadCount((prev) => prev + 1);
+      if (summaryMsg.threatLevel === "danger" || summaryMsg.threatLevel === "warning") {
+        setHasUnreadThreat(true);
+      }
     }
   }, [latestAnalysisNotice, isAiChatOpen]);
 
-  // If user opens "Discuss Offer With AI" on an older scan not yet summarized in chat, append its summary without erasing history
+  // If user opens "Discuss with AI" on any scan report, append that report's contextual summary without erasing history
   useEffect(() => {
     if (discussionTrigger === 0 || !activeScan || !activeScan.filename) return;
     if (activeScan.id === lastSummarizedScanIdRef.current) return;
 
     lastSummarizedScanIdRef.current = activeScan.id;
-    const summaryMsg = buildScanSummaryMessage(activeScan, "Selected Scan Context");
+    const summaryMsg = buildScanSummaryMessage(activeScan, "Selected Scan Report", true);
     setMessages((prev) => [...prev, summaryMsg]);
   }, [discussionTrigger, activeScan]);
 
@@ -276,19 +345,23 @@ export default function AiAssistant() {
 
       if (rawMessage.includes("MISSING_API_KEY")) {
         errorNotice =
-          "⚠️ **API Key Not Configured:** Set `VITE_AI_API_KEY` in `.env` or click the **Key icon** above and paste your `gsk_...` Groq API key.";
+          "⚠️ **Server API Key Missing:** Set `GROQ_API_KEY` in `server/.env` and restart the server, or click the **Key icon** above to test with a temporary `gsk_...` key.";
         shouldPromptKey = true;
         setIsKeyBarOpen(true);
+        checkBackendAiHealth(false).then(setApiStatus);
       } else if (rawMessage.includes("INVALID_API_KEY")) {
         errorNotice =
-          "⚠️ **Invalid API Key (401/403):** Your Groq / xAI API key was rejected. Click the **Key icon** above to enter a valid `gsk_...` key.";
+          "⚠️ **Invalid API Key (401/403):** The Groq / xAI API key was rejected upstream. Verify `GROQ_API_KEY` in `server/.env` or update the key above.";
         shouldPromptKey = true;
         setIsKeyBarOpen(true);
+        checkBackendAiHealth(true).then(setApiStatus);
       } else if (rawMessage.includes("RATE_LIMIT_EXCEEDED")) {
         errorNotice =
           "⚠️ **Rate Limit Exceeded (429):** Groq API quota or requests-per-minute limit reached. Please wait a few seconds and try again.";
-      } else if (rawMessage.includes("NETWORK_ERROR")) {
-        errorNotice = `⚠️ **Network Error:** Could not reach the Groq AI endpoint. Check your internet connection or browser network panel.\n\nDetails: \`${rawMessage}\``;
+      } else if (rawMessage.includes("NETWORK_ERROR") || rawMessage.includes("BACKEND_UNAVAILABLE")) {
+        errorNotice =
+          "⚠️ **Backend AI Server Offline:** Could not reach the CyberShield backend proxy (`/api/chat`). Make sure you started the app with `npm run dev` (or `npm run server`).";
+        checkBackendAiHealth(false).then(setApiStatus);
       }
 
       const errorBubble = {
@@ -337,12 +410,16 @@ export default function AiAssistant() {
                   <span className="text-[10px] text-slate-400 flex items-center gap-1.5 font-medium mt-0.5">
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
-                        apiStatus.isConfigured ? "bg-emerald-400 animate-pulse" : "bg-amber-400"
+                        apiStatus.reachable && apiStatus.configured && apiStatus.valid !== false
+                          ? "bg-emerald-400 animate-pulse"
+                          : "bg-amber-400"
                       }`}
                     />
-                    {apiStatus.isConfigured
-                      ? `${apiStatus.provider} • Streaming • EN / HI / PA`
-                      : "API Key Required • Click Key Icon"}
+                    {!apiStatus.reachable
+                      ? "Backend Offline • Run npm run dev"
+                      : apiStatus.configured && apiStatus.valid !== false
+                        ? `${apiStatus.provider} • Connected • EN / HI / PA`
+                        : "Backend Key Required • Configure .env"}
                   </span>
                 </div>
               </div>
@@ -355,7 +432,7 @@ export default function AiAssistant() {
                   title="Configure Groq / xAI API Key"
                   aria-label="Configure Groq / xAI API Key"
                   className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                    isKeyBarOpen || apiStatus.isConfigured
+                    isKeyBarOpen || (apiStatus.reachable && apiStatus.configured && apiStatus.valid !== false)
                       ? "text-emerald-400 hover:bg-slate-800"
                       : "text-slate-400 hover:text-white hover:bg-slate-800"
                   }`}
@@ -387,14 +464,15 @@ export default function AiAssistant() {
               </div>
             </div>
 
-            {/* Optional Runtime API Key Drawer (for hosted sites without .env) */}
+            {/* Optional Runtime API Key Override Drawer */}
             {isKeyBarOpen && (
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
                   saveCustomApiKey(keyInput);
-                  setApiStatus(getApiConfig());
                   setIsKeyBarOpen(false);
+                  const freshStatus = await checkBackendAiHealth(true);
+                  setApiStatus(freshStatus);
                 }}
                 className="px-3 py-2 bg-slate-100 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 flex items-center gap-1.5 shrink-0"
               >
@@ -402,7 +480,7 @@ export default function AiAssistant() {
                   type="password"
                   value={keyInput}
                   onChange={(e) => setKeyInput(e.target.value)}
-                  placeholder="Paste Groq (gsk_...) or xAI (xai-...) key"
+                  placeholder="Optional override: Groq (gsk_...) or xAI (xai-...)"
                   className="grow bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1 text-[11px] text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 font-mono"
                 />
                 <button
@@ -414,10 +492,11 @@ export default function AiAssistant() {
                 {getCustomApiKey() && (
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       clearCustomApiKey();
                       setKeyInput("");
-                      setApiStatus(getApiConfig());
+                      const freshStatus = await checkBackendAiHealth(true);
+                      setApiStatus(freshStatus);
                     }}
                     className="px-2 py-1 rounded-lg bg-slate-700 hover:bg-red-500/80 text-white text-[10px] font-semibold cursor-pointer shrink-0"
                   >
@@ -440,6 +519,12 @@ export default function AiAssistant() {
                         ? "bg-slate-900 text-white dark:bg-emerald-600 dark:text-white rounded-br-xs font-medium"
                         : m.isError
                         ? "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/50 rounded-bl-xs"
+                        : m.isScanSummary && m.threatLevel === "danger"
+                        ? "bg-red-50/90 dark:bg-red-950/30 text-slate-800 dark:text-slate-200 border border-red-200 dark:border-red-500/40 rounded-bl-xs"
+                        : m.isScanSummary && m.threatLevel === "warning"
+                        ? "bg-amber-50/90 dark:bg-amber-950/25 text-slate-800 dark:text-slate-200 border border-amber-200 dark:border-amber-500/40 rounded-bl-xs"
+                        : m.isScanSummary && m.threatLevel === "info"
+                        ? "bg-blue-50/90 dark:bg-blue-950/25 text-slate-800 dark:text-slate-200 border border-blue-200 dark:border-blue-500/40 rounded-bl-xs"
                         : m.isScanSummary
                         ? "bg-emerald-50/80 dark:bg-slate-900 text-slate-800 dark:text-slate-200 border border-emerald-200 dark:border-emerald-500/30 rounded-bl-xs"
                         : "bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-800 rounded-bl-xs"
@@ -591,7 +676,13 @@ export default function AiAssistant() {
       >
         <MessageSquare className="w-5 h-5" />
         {(unreadCount > 0 || (activeScan && (activeScan.result?.riskScore ?? 0) >= 50)) && (
-          <span className="absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-red-500 border-2 border-white dark:border-slate-950 text-[9px] font-bold text-white shadow-xs">
+          <span
+            className={`absolute -top-1 -right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full border-2 border-white dark:border-slate-950 text-[9px] font-bold text-white shadow-xs ${
+              hasUnreadThreat || (activeScan && (activeScan.result?.riskScore ?? 0) >= 40)
+                ? "bg-red-500"
+                : "bg-emerald-500"
+            }`}
+          >
             {unreadCount > 0 ? unreadCount : "!"}
           </span>
         )}

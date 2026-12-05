@@ -12,13 +12,14 @@ import {
   Clock,
   FileText,
   Filter,
+  MessageSquare,
 } from 'lucide-react';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { useApp } from '../context/AppContext';
 
 export default function ScanHistory() {
-  const { history, clearHistory, setActiveScan } = useApp();
+  const { history, clearHistory, setActiveScan, openAiDiscussion } = useApp();
   const navigate = useNavigate();
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -314,7 +315,16 @@ export default function ScanHistory() {
                   </div>
 
                   {/* Actions */}
-                  <div className="flex items-center gap-2.5 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-[#e2e8f0] dark:border-slate-800">
+                  <div className="flex items-center gap-2.5 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-[#e2e8f0] dark:border-slate-800 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => openAiDiscussion(scan)}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>Discuss with AI</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => handleOpenInScanner(scan)}
