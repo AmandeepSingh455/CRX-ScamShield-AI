@@ -20,7 +20,7 @@ import { playScamAlertSound, playSafePingSound } from '../utils/audioAlert';
 import { createWorker } from 'tesseract.js';
 
 export default function LiveMonitor() {
-  const { theme, addToast } = useApp();
+  const { theme, addToast, setActiveScan, notifyAnalysisCompleted } = useApp();
 
   // Active feature tab: 'guardian' | 'telegram_simulator'
   const [activeTab, setActiveTab] = useState('guardian');
@@ -52,6 +52,24 @@ export default function LiveMonitor() {
   const isWorkerInitializing = useRef(false);
   const lastFrameTextRef = useRef('');
   const lastAnalysisCacheRef = useRef(null);
+  const lastNotifiedThreatSigRef = useRef('');
+
+  const publishToAiAssistant = useCallback(
+    (filename, textContent, analysisObj, sourceLabel) => {
+      if (!analysisObj) return;
+      const scanRecord = {
+        id: `live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: new Date().toISOString(),
+        filename,
+        text: textContent || '',
+        result: analysisObj,
+        chatHistory: [],
+      };
+      setActiveScan(scanRecord);
+      notifyAnalysisCompleted(scanRecord, sourceLabel);
+    },
+    [setActiveScan, notifyAnalysisCompleted]
+  );
 
   // Lazy-initialize reusable Tesseract worker
   const getOcrWorker = async () => {
@@ -216,6 +234,20 @@ export default function LiveMonitor() {
 
       setActiveAnalysis(framePayload);
 
+      // Forward new live-stream threat findings to the AI Assistant without spamming identical frames
+      if (extractedText && (analysis.riskScore >= 40 || analysis.status === 'Scam Likely')) {
+        const sig = `${analysis.verdict || analysis.status}:${analysis.riskScore}:${extractedText.slice(0, 80)}`;
+        if (sig !== lastNotifiedThreatSigRef.current) {
+          lastNotifiedThreatSigRef.current = sig;
+          publishToAiAssistant(
+            `Live Screen Frame #${currentCycle}`,
+            extractedText,
+            analysis,
+            'Live Screen Monitor'
+          );
+        }
+      }
+
       setScanHistory((prev) => [
         {
           cycle: currentCycle,
@@ -242,7 +274,7 @@ export default function LiveMonitor() {
     } finally {
       setIsScanningFrame(false);
     }
-  }, [scanCount, alertsEnabled]);
+  }, [scanCount, alertsEnabled, publishToAiAssistant]);
 
   // Automatic periodic scan interval (optimized to 3.0 seconds)
   useEffect(() => {
@@ -313,6 +345,13 @@ export default function LiveMonitor() {
           time: new Date().toLocaleTimeString(),
           timestamp: new Date().toLocaleTimeString(),
         });
+
+        publishToAiAssistant(
+          `Screenshot: ${file.name || 'Clipboard Image'}`,
+          text,
+          analysis,
+          'Live Screenshot Scan'
+        );
 
         setScanHistory((prev) => [
           {
@@ -613,6 +652,18 @@ export default function LiveMonitor() {
               <TelegramSimulator
                 onScenarioStep={(payload) => {
                   setActiveAnalysis(payload);
+                  if (payload.riskScore >= 35) {
+                    const simSig = `sim:${payload.verdict || payload.status}:${payload.riskScore}`;
+                    if (simSig !== lastNotifiedThreatSigRef.current) {
+                      lastNotifiedThreatSigRef.current = simSig;
+                      publishToAiAssistant(
+                        'Telegram Threat Simulator',
+                        (payload.redFlags || payload.indicators || []).join('\n') || payload.verdict || '',
+                        payload,
+                        'Telegram Simulation Finding'
+                      );
+                    }
+                  }
                   setScanHistory((prev) => [
                     {
                       cycle: prev.length + 1,

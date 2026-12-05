@@ -219,6 +219,12 @@ export function AppProvider({ children }) {
     setHistory(updated);
     safeSaveHistory(updated);
     setActiveScan(newScan);
+    const sourceLabel = preview
+      ? "Document / Poster Scan"
+      : (filename || "").toLowerCase().includes("url") || (filename || "").startsWith("http")
+        ? "URL / Link Scan"
+        : "Text / Offer Scan";
+    notifyAnalysisCompleted(newScan, sourceLabel);
     return newScan;
   };
 
@@ -294,7 +300,18 @@ export function AppProvider({ children }) {
   const [isHelplineModalOpen, setIsHelplineModalOpen] = useState(false);
   const [isAiChatOpen, setIsAiChatOpen] = useState(false);
   const [discussionTrigger, setDiscussionTrigger] = useState(0);
+  const [latestAnalysisNotice, setLatestAnalysisNotice] = useState(null);
   const [toasts, setToasts] = useState([]);
+
+  const notifyAnalysisCompleted = (scanData, sourceLabel = "Scan Analysis") => {
+    if (!scanData) return;
+    setLatestAnalysisNotice({
+      noticeId: `notice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toISOString(),
+      sourceLabel,
+      scan: scanData,
+    });
+  };
 
   const openAiDiscussion = (scan) => {
     if (scan) {
@@ -368,6 +385,8 @@ export function AppProvider({ children }) {
         setIsAiChatOpen,
         discussionTrigger,
         openAiDiscussion,
+        latestAnalysisNotice,
+        notifyAnalysisCompleted,
         toasts,
         addToast,
       }}

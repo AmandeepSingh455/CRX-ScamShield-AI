@@ -1,4 +1,53 @@
-import React from "react";
+import React, { useState } from "react";
+import { Copy, Check } from "lucide-react";
+
+/**
+ * Renders a fenced code block with language header and one-click clipboard copy.
+ */
+function CodeBlock({ language, code }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch (err) {
+      console.error("[FormattedMessage] Clipboard copy failed:", err);
+    }
+  };
+
+  return (
+    <div className="my-2 rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-slate-900 dark:bg-slate-950 text-slate-100 shadow-sm">
+      <div className="flex items-center justify-between px-3 py-1.5 bg-slate-800/90 dark:bg-slate-900 border-b border-slate-700/80">
+        <span className="text-[10px] text-emerald-400 font-bold uppercase tracking-wider font-mono">
+          {language || "code"}
+        </span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold text-slate-300 hover:text-white hover:bg-slate-700/70 transition-colors cursor-pointer"
+          title="Copy code"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3 h-3 text-emerald-400" />
+              <span className="text-emerald-400">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3 h-3" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="p-3 text-[11px] font-mono text-slate-100 whitespace-pre overflow-x-auto leading-relaxed">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
 
 /**
  * Maps common superscript exponents to Unicode characters.
@@ -148,8 +197,8 @@ export default function FormattedMessage({ text = "", isUser = false }) {
     return <span className="whitespace-pre-wrap">{text}</span>;
   }
 
-  // Split raw text into code-block sections and text sections
-  const codeBlockRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+  // Split raw text into closed/streaming fenced code-block sections and text sections
+  const codeBlockRegex = /```([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)(?:```|$)/g;
   const sections = [];
   let lastIdx = 0;
   let cbMatch;
@@ -161,7 +210,7 @@ export default function FormattedMessage({ text = "", isUser = false }) {
     sections.push({
       type: "code",
       language: cbMatch[1] || "",
-      code: cbMatch[2].trim(),
+      code: cbMatch[2].replace(/\s+$/, ""),
     });
     lastIdx = codeBlockRegex.lastIndex;
   }
@@ -174,21 +223,7 @@ export default function FormattedMessage({ text = "", isUser = false }) {
     <div className="space-y-2 text-xs leading-relaxed text-slate-800 dark:text-slate-200">
       {sections.map((section, sIdx) => {
         if (section.type === "code") {
-          return (
-            <div
-              key={sIdx}
-              className="my-2 rounded-xl bg-slate-950 p-3 text-[11px] font-mono text-slate-200 border border-slate-800 overflow-x-auto shadow-inner"
-            >
-              {section.language && (
-                <div className="text-[10px] text-emerald-400 font-bold uppercase tracking-wider mb-1.5 pb-1 border-b border-slate-800">
-                  {section.language}
-                </div>
-              )}
-              <pre className="whitespace-pre overflow-x-auto leading-normal">
-                <code>{section.code}</code>
-              </pre>
-            </div>
-          );
+          return <CodeBlock key={sIdx} language={section.language} code={section.code} />;
         }
 
         // Process line-by-line in text sections

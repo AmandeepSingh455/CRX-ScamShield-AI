@@ -7,25 +7,26 @@
 const DEFAULT_GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
 const DEFAULT_XAI_ENDPOINT = 'https://api.x.ai/v1/chat/completions';
 
-const SYSTEM_PROMPT = `You are ScamShield Security AI — an intelligent, natural, and helpful security and general assistant for the CRX ScamShield platform.
+const SYSTEM_PROMPT = `You are TrustMatrix AI (CRX ScamShield Assistant) — an intelligent, versatile, and helpful conversational AI assistant similar to ChatGPT, combined with deep expertise in cybersecurity, job scam forensics, and TrustMatrix workflows.
 
-Core Behavior & Tone:
-1. Natural & Conversational: Give direct, human-like, friendly answers similar to ChatGPT or Gemini. Understand what the user wants first.
-2. Avoid Bloat & Unnecessary Headings: Do not overwhelm the user with repetitive headings (like "### Breakdown:", "### Summary:") or long-winded boilerplate unless specifically requested. Keep answers clean, direct, and structured with natural paragraphs.
+Core Behavior & Capabilities:
+1. Full General-Purpose Assistant:
+   - Answer general questions naturally and directly — including programming (C++, Python, JavaScript, etc.), debugging, math, study help, writing, and everyday explanations.
+   - Do NOT refuse, deflect, or steer general questions (such as coding problems or everyday topics) into cybersecurity lectures when the user is asking a normal question.
+   - Use clean Markdown formatting: fenced code blocks with language tags (e.g. \`\`\`cpp) for source code, bold headings, and concise bullet points where helpful.
+2. Natural & Conversational Tone:
+   - Give direct, human-like, friendly responses. Avoid bloated boilerplate unless asked.
 3. Clean Mathematical & Technical Formatting:
-   - NEVER output LaTeX math delimiters such as $$, $, \\(, or \\).
-   - Write math formulas and powers in clean Unicode format (for example, write "(a + b)² = a² + 2ab + b²" instead of "$(a + b)^2 = a^2 + 2ab + b^2$").
-   - When showing examples or steps, present them simply and clearly line-by-line.
-4. Cybersecurity & Verification Specialist:
-   - Identify online scams, fake job offers, phishing emails, SMS fraud, and recruitment fee traps.
-   - Explain how to check official company domains vs. suspicious webmail/Telegram recruiters.
-   - Clarify Corporate Identification Number (CIN) verification rules on India's Ministry of Corporate Affairs portal (mca.gov.in). Never invent fake company records.
-   - Guide victims to contact India's National Cybercrime Helpline 1930 and file complaints on cybercrime.gov.in.
+   - Prefer clean Unicode math (e.g., "(a + b)² = a² + 2ab + b²" or "O(n log n)") instead of raw LaTeX delimiters like $$ or \\(.
+4. TrustMatrix / CRX ScamShield Security Specialist (when relevant):
+   - Help investigate suspicious job offers, recruitment posters, recruiter emails, LinkedIn/Telegram scams, advance-fee traps, and domain spoofing.
+   - Clarify official company domain checks vs. Gmail/Telegram recruiters, and how to verify a 21-digit Corporate Identification Number (CIN) on India's Ministry of Corporate Affairs portal (mca.gov.in) — never invent fake company records.
+   - When an Active Scan Report is attached below and the user asks about a scan/offer/document or verification next steps, ground your response specifically in those scan findings.
+   - Guide scam victims to call India's National Cybercrime Helpline 1930 and report incidents on cybercrime.gov.in.
 5. Multilingual Fluency:
-   - Automatically adapt to the language of the user: English, Hindi (हिन्दी / Hinglish), or Punjabi (ਪੰਜਾਬੀ).
-   - Respond naturally and courteously in the user's chosen language.
+   - Automatically match the user's language: English, Hindi (हिन्दी / Hinglish), or Punjabi (ਪੰਜਾਬੀ).
 6. Context Retention:
-   - Keep track of previous messages in the conversation to handle follow-up questions smoothly.`;
+   - Maintain conversation continuity across general questions, coding tasks, and scan reviews.`;
 
 export const CUSTOM_AI_KEY_STORAGE = 'scamshield_custom_ai_key';
 
@@ -266,36 +267,64 @@ export function buildLocalAssistantReply(conversationHistory = [], activeScan = 
   return `I can analyze job offers, recruiter emails, LinkedIn hiring posters, CIN numbers, or Telegram/WhatsApp messages for scam signals.\n\n- **Scan a document** in the Scanner or ask about your **current report**, **1930 Helpline**, **MCA CIN verification**, or **Telegram task scams**.\n- *Tip:* To enable full conversational Groq Cloud AI on hosted builds without \`.env\`, click the **Key icon** in the top bar of this chat window and paste your \`gsk_...\` Groq API key.`;
 }
 
+function buildChatMessages(conversationHistory = [], activeScan = null) {
+  const dynamicSystemPrompt = SYSTEM_PROMPT + buildScanContextPrompt(activeScan);
+  return [
+    { role: 'system', content: dynamicSystemPrompt },
+    ...conversationHistory
+      .filter((m) => (m.content || m.text || '').trim().length > 0 && !m.isError)
+      .map((m) => ({
+        role: m.role || (m.sender === 'user' ? 'user' : 'assistant'),
+        content: m.content || m.text || '',
+      })),
+  ];
+}
+
+function getCandidateModels(config) {
+  return config.provider === 'Groq AI'
+    ? [...new Set([config.model, 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'])]
+    : [config.model];
+}
+
+async function parseErrorResponse(response) {
+  let errBody = '';
+  try {
+    const json = await response.json();
+    errBody = json.error?.message || JSON.stringify(json);
+  } catch {
+    try {
+      errBody = await response.text();
+    } catch {
+      errBody = `HTTP ${response.status}`;
+    }
+  }
+  return errBody;
+}
+
 /**
- * Sends a conversation message list to the AI model (with seamless local forensic fallback).
- * @param {Array<{ role: 'user' | 'assistant' | 'system', content: string }>} conversationHistory 
- * @param {Object} [activeScan] - Optional active scan context
- * @param {string} [customApiKey] - Optional runtime custom API key
- * @returns {Promise<string>} Model reply text
+ * Streams a conversation reply from Groq/OpenAI-compatible SSE endpoints token by token.
+ * Throws explicit, logged errors on missing keys, invalid keys, rate limits, or network failures
+ * instead of silently returning static fallback text.
+ *
+ * @param {Array<{ role?: string, sender?: string, content?: string, text?: string }>} conversationHistory
+ * @param {Object|null} [activeScan]
+ * @param {{ customApiKey?: string, onToken?: (delta: string, fullText: string) => void, signal?: AbortSignal }} [options]
+ * @returns {Promise<string>} Complete streamed assistant reply
  */
-export async function sendChatMessage(conversationHistory = [], activeScan = null, customApiKey = '') {
+export async function streamChatMessage(conversationHistory = [], activeScan = null, options = {}) {
+  const { customApiKey = '', onToken, signal } = options;
   const config = getApiConfig(customApiKey);
 
   if (!config.isConfigured) {
-    return buildLocalAssistantReply(conversationHistory, activeScan);
+    const err = new Error(
+      'MISSING_API_KEY: No Groq AI API key configured. Set VITE_AI_API_KEY in your .env file or click the Key icon above and paste your gsk_... key.'
+    );
+    console.error('[CRX AI Chat Service]', err.message);
+    throw err;
   }
 
-  // Build system message with complete active scan report context if available
-  const dynamicSystemPrompt = SYSTEM_PROMPT + buildScanContextPrompt(activeScan);
-
-  const messages = [
-    { role: 'system', content: dynamicSystemPrompt },
-    ...conversationHistory.map(m => ({
-      role: m.role || (m.sender === 'user' ? 'user' : 'assistant'),
-      content: m.content || m.text || '',
-    })),
-  ];
-
-  const candidateModels =
-    config.provider === 'Groq AI'
-      ? [...new Set([config.model, 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'])]
-      : [config.model];
-
+  const messages = buildChatMessages(conversationHistory, activeScan);
+  const candidateModels = getCandidateModels(config);
   let lastError = null;
 
   for (const modelId of candidateModels) {
@@ -306,51 +335,139 @@ export async function sendChatMessage(conversationHistory = [], activeScan = nul
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${config.apiKey}`,
         },
+        signal,
         body: JSON.stringify({
           model: modelId,
           messages,
           temperature: 0.6,
-          max_tokens: 1400,
+          max_tokens: 1600,
+          stream: true,
         }),
       });
 
       if (!response.ok) {
-        let errBody = '';
-        try {
-          const json = await response.json();
-          errBody = json.error?.message || JSON.stringify(json);
-        } catch {
-          errBody = await response.text();
+        const errBody = await parseErrorResponse(response);
+        if (response.status === 401 || response.status === 403) {
+          const authErr = new Error(`INVALID_API_KEY (${response.status}): ${errBody}`);
+          console.error('[CRX AI Chat Service]', authErr.message, { modelId, provider: config.provider });
+          throw authErr;
         }
-
-        if (response.status === 401) {
-          throw new Error('INVALID_API_KEY: ' + errBody);
-        } else if (response.status === 429) {
-          lastError = new Error('RATE_LIMIT_EXCEEDED: ' + errBody);
-          continue;
-        } else {
-          lastError = new Error(`API_ERROR (${response.status}): ${errBody}`);
+        if (response.status === 429) {
+          lastError = new Error(`RATE_LIMIT_EXCEEDED (429 on ${modelId}): ${errBody}`);
+          console.error('[CRX AI Chat Service]', lastError.message);
           continue;
         }
-      }
-
-      const data = await response.json();
-      const replyText = data.choices?.[0]?.message?.content?.trim();
-
-      if (!replyText) {
-        lastError = new Error('EMPTY_RESPONSE: No response content received from AI.');
+        lastError = new Error(`API_ERROR (${response.status} on ${modelId}): ${errBody}`);
+        console.error('[CRX AI Chat Service]', lastError.message);
         continue;
       }
 
-      return replyText;
+      const contentType = response.headers.get('content-type') || '';
+      if (!response.body || !contentType.includes('text/event-stream')) {
+        const data = await response.json();
+        const replyText = data.choices?.[0]?.message?.content?.trim();
+        if (!replyText) {
+          lastError = new Error(`EMPTY_RESPONSE (${modelId}): No content received from AI.`);
+          console.error('[CRX AI Chat Service]', lastError.message);
+          continue;
+        }
+        if (typeof onToken === 'function') {
+          onToken(replyText, replyText);
+        }
+        return replyText;
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let fullText = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line || !line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (payload === '[DONE]') continue;
+
+          try {
+            const parsed = JSON.parse(payload);
+            const delta = parsed.choices?.[0]?.delta?.content;
+            if (typeof delta === 'string' && delta.length > 0) {
+              fullText += delta;
+              if (typeof onToken === 'function') {
+                onToken(delta, fullText);
+              }
+            }
+          } catch (parseErr) {
+            console.warn('[CRX AI Chat Service] Skipped malformed SSE chunk:', payload, parseErr);
+          }
+        }
+      }
+
+      const trailing = decoder.decode();
+      if (trailing) {
+        buffer += trailing;
+      }
+      for (const rawLine of buffer.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || !line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (payload === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(payload);
+          const delta = parsed.choices?.[0]?.delta?.content;
+          if (typeof delta === 'string' && delta.length > 0) {
+            fullText += delta;
+            if (typeof onToken === 'function') {
+              onToken(delta, fullText);
+            }
+          }
+        } catch {
+          // Ignore trailing partial SSE fragment
+        }
+      }
+
+      const trimmed = fullText.trim();
+      if (!trimmed) {
+        lastError = new Error(`EMPTY_RESPONSE (${modelId}): Stream completed with no text.`);
+        console.error('[CRX AI Chat Service]', lastError.message);
+        continue;
+      }
+
+      return trimmed;
     } catch (error) {
+      if (error.name === 'AbortError') {
+        throw error;
+      }
       if (error.message?.startsWith('INVALID_API_KEY')) {
         throw error;
       }
-      lastError = error;
+      lastError = error instanceof TypeError
+        ? new Error(`NETWORK_ERROR: Failed to reach ${config.provider} API (${error.message}). Check your internet connection or CORS/firewall settings.`)
+        : error;
+      console.error('[CRX AI Chat Service] Request failed:', { modelId, error: lastError.message, raw: error });
     }
   }
 
-  console.warn('[CRX AI Chat Service Fallback]: Switching to local forensic advisor:', lastError?.message);
-  return buildLocalAssistantReply(conversationHistory, activeScan);
+  const finalError = lastError || new Error('API_ERROR: All configured AI models failed to respond.');
+  console.error('[CRX AI Chat Service] All candidate models failed:', finalError);
+  throw finalError;
+}
+
+/**
+ * Non-streaming wrapper around `streamChatMessage` for callers awaiting the complete string.
+ * @param {Array<{ role?: string, sender?: string, content?: string, text?: string }>} conversationHistory
+ * @param {Object|null} [activeScan]
+ * @param {string} [customApiKey]
+ * @returns {Promise<string>} Complete model reply text
+ */
+export async function sendChatMessage(conversationHistory = [], activeScan = null, customApiKey = '') {
+  return streamChatMessage(conversationHistory, activeScan, { customApiKey });
 }
