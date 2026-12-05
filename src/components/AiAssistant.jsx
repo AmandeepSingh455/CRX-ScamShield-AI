@@ -1,8 +1,14 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useApp } from "../context/AppContext";
-import { MessageSquare, X, Send, Bot, Trash2, Sparkles, ShieldCheck } from "lucide-react";
+import { MessageSquare, X, Send, Bot, Trash2, Sparkles, ShieldCheck, KeyRound } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { sendChatMessage } from "../services/aiChatService";
+import {
+  sendChatMessage,
+  getApiConfig,
+  getCustomApiKey,
+  saveCustomApiKey,
+  clearCustomApiKey,
+} from "../services/aiChatService";
 import FormattedMessage from "./FormattedMessage";
 
 const QUICK_PROMPTS = [
@@ -23,6 +29,9 @@ export default function AiAssistant() {
   } = useApp();
   const [inputText, setInputText] = useState("");
   const [isTyping, setIsTyping] = useState(false);
+  const [isKeyBarOpen, setIsKeyBarOpen] = useState(false);
+  const [keyInput, setKeyInput] = useState(() => getCustomApiKey());
+  const [apiStatus, setApiStatus] = useState(() => getApiConfig());
 
   const initialGreeting = () => ({
     id: "init-1",
@@ -140,7 +149,8 @@ export default function AiAssistant() {
       if (err.message?.includes("MISSING_API_KEY")) {
         errorNotice = "⚠️ AI API Key is not configured. Please ensure `VITE_AI_API_KEY` is set in your `.env` file.";
       } else if (err.message?.includes("INVALID_API_KEY")) {
-        errorNotice = "⚠️ Invalid API Key. Please verify the `VITE_AI_API_KEY` in your `.env` configuration.";
+        errorNotice = "⚠️ Your saved Groq / xAI API Key was rejected (401). Click the Key icon above to update it or clear it to use Local Forensic Mode.";
+        setIsKeyBarOpen(true);
       } else if (err.message?.includes("RATE_LIMIT")) {
         errorNotice = "⚠️ High API request volume. Please wait a moment and try again.";
       }
@@ -181,12 +191,27 @@ export default function AiAssistant() {
                   </h3>
                   <span className="text-[10px] text-slate-400 flex items-center gap-1.5 font-medium mt-0.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    Cybersecurity Specialist • EN / HI / PA
+                    {apiStatus.isConfigured ? `${apiStatus.provider} • EN / HI / PA` : "Local Forensic Mode • EN / HI / PA"}
                   </span>
                 </div>
               </div>
 
               <div className="flex items-center gap-1">
+                {/* Optional Runtime API Key Config Toggle */}
+                <button
+                  type="button"
+                  onClick={() => setIsKeyBarOpen((prev) => !prev)}
+                  title="Configure Groq / xAI API Key"
+                  aria-label="Configure Groq / xAI API Key"
+                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                    isKeyBarOpen || apiStatus.isConfigured
+                      ? "text-emerald-400 hover:bg-slate-800"
+                      : "text-slate-400 hover:text-white hover:bg-slate-800"
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                </button>
+
                 {/* Clear Chat Button */}
                 <button
                   type="button"
@@ -210,6 +235,46 @@ export default function AiAssistant() {
                 </button>
               </div>
             </div>
+
+            {/* Optional Runtime API Key Drawer (for hosted sites without .env) */}
+            {isKeyBarOpen && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  saveCustomApiKey(keyInput);
+                  setApiStatus(getApiConfig());
+                  setIsKeyBarOpen(false);
+                }}
+                className="px-3 py-2 bg-slate-800/95 border-b border-slate-700 flex items-center gap-1.5 shrink-0"
+              >
+                <input
+                  type="password"
+                  value={keyInput}
+                  onChange={(e) => setKeyInput(e.target.value)}
+                  placeholder="Paste Groq (gsk_...) or xAI (xai-...) key"
+                  className="grow bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-[11px] text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 font-mono"
+                />
+                <button
+                  type="submit"
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10px] font-bold cursor-pointer shrink-0"
+                >
+                  Save
+                </button>
+                {getCustomApiKey() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearCustomApiKey();
+                      setKeyInput("");
+                      setApiStatus(getApiConfig());
+                    }}
+                    className="px-2 py-1 rounded-lg bg-slate-700 hover:bg-red-500/80 text-white text-[10px] font-semibold cursor-pointer shrink-0"
+                  >
+                    Reset
+                  </button>
+                )}
+              </form>
+            )}
 
             {/* Chat Messages */}
             <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 bg-slate-50/70 dark:bg-slate-950/40">
